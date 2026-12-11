@@ -44,6 +44,17 @@ def _split(t):
     return rt, np.diag([*sc, 1.0])
 
 
+def friendly(comp: str, mesh: str) -> str:
+    """Readable part name, e.g. 'Ornament A 73', 'Setting Oval Bezel', 'Band'."""
+    if "RingBase" in comp:
+        return "Band"
+    if comp.startswith("BasicShape_"):
+        return comp.removeprefix("BasicShape_") + " shape"
+    if "Setting" in mesh:
+        return mesh.removeprefix("SM_").replace("_", " ")
+    return comp.removeprefix("JewelryComp_").replace("_New_", " ").replace("_", " ")
+
+
 def _ue_xform(t) -> np.ndarray:
     """FTransform (dict from either the save or CUE4Parse json) -> 4x4 matrix, UE space."""
     def vec(v, n, default):
@@ -131,14 +142,14 @@ def build(design_path, lib: Library):
             gem = trimesh.Trimesh(np.array(md["Vertices"]), np.array(md["Triangles"]).reshape(-1, 3))
             gem.merge_vertices()
             mineral = md.get("MineralRowName") or "Gem"
-            parts.append(Part(f"{i:02d}_Gem_{mineral}", mineral, GEM_RGB.get(mineral, (120, 180, 230)), _place(gem, rel @ scale)))
+            parts.append(Part(f"{i + 1:02d} Gem ({mineral})", mineral, GEM_RGB.get(mineral, (120, 180, 230)), _place(gem, rel @ scale)))
             continue
         mesh_name, extra = lib.resolve(comp, short(c.get("CompVariant") or ""))
         if not mesh_name or not (lib.cache / "meshes" / f"{mesh_name}.obj").exists():
             missing.append(comp)
             continue
-        label = mesh_name.removeprefix("SM_")
-        parts.append(Part(f"{i:02d}_{label}", metal, METAL_RGB.get(metal, (180, 180, 180)), _place(lib.mesh(mesh_name), rel @ extra @ scale)))
+        label = friendly(comp, mesh_name) + (" (mirrored)" if c.get("Mirrored") else "")
+        parts.append(Part(f"{i + 1:02d} {label}", metal, METAL_RGB.get(metal, (180, 180, 180)), _place(lib.mesh(mesh_name), rel @ extra @ scale)))
     info = {"type": str(actor.get("JewelryType", "")).split("::")[-1], "missing": missing,
             "name": (pkg.get("Metadata") or {}).get("DisplayName") or Path(design_path).stem}
     return parts, info
@@ -146,7 +157,7 @@ def build(design_path, lib: Library):
 
 def ring_inner_diameter(parts) -> float | None:
     """Inner diameter of the ring band in game units, measured around the band's axis."""
-    bands = [p for p in parts if "BaseRing" in p.name or "RingBase" in p.name]
+    bands = [p for p in parts if p.name.endswith(" Band")]
     if not bands:
         return None
     v = bands[0].mesh.vertices

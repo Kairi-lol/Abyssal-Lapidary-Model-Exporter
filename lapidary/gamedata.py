@@ -44,10 +44,15 @@ def data_dir() -> Path:
     return d
 
 
-def extractor_exe() -> Path:
+def resource(name: str) -> Path:
+    """File shipped inside the exe (or from the repo when running from source)."""
     if getattr(sys, "frozen", False):
-        return Path(getattr(sys, "_MEIPASS")) / "lapidary-extractor.exe"
-    return app_dir() / "dist-extractor" / "lapidary-extractor.exe"
+        return Path(getattr(sys, "_MEIPASS")) / name
+    return app_dir() / ("dist-extractor" if name.endswith(".exe") else "assets") / name
+
+
+def extractor_exe() -> Path:
+    return resource("lapidary-extractor.exe")
 
 
 def steam_dir() -> Path | None:

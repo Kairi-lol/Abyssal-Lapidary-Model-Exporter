@@ -58,7 +58,7 @@ def test_ring_scale_matches_ring_size(tmp_path):
     build.write_3mf(parts, out, scale)
     ns = "{http://schemas.microsoft.com/3dmanufacturing/core/2015/02}"
     root = ET.fromstring(zipfile.ZipFile(out).read("3D/3dmodel.model"))
-    band = next(o for o in root.iter(f"{ns}object") if "BaseRing" in o.get("name"))
+    band = next(o for o in root.iter(f"{ns}object") if o.get("name").endswith(" Band"))
     v = np.array([[float(x.get(a)) for a in "xyz"] for x in band.iter(f"{ns}vertex")])
     r = np.hypot(v[:, 1] - v[:, 1].mean(), v[:, 2] - v[:, 2].mean())
     assert abs(2 * r.min() - 17.32) < 0.05

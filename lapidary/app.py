@@ -11,12 +11,12 @@ from PySide6.Qt3DCore import Qt3DCore
 from PySide6.Qt3DExtras import Qt3DExtras
 from PySide6.Qt3DRender import Qt3DRender
 from PySide6.QtCore import QEvent, QObject, Qt, QUrl, Signal
-from PySide6.QtGui import QColor, QFont, QVector3D
+from PySide6.QtGui import QColor, QFont, QIcon, QVector3D
 from PySide6.QtWidgets import (QApplication, QComboBox, QDoubleSpinBox, QFileDialog, QGridLayout, QGroupBox,
                                QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit,
                                QPushButton, QSplitter, QVBoxLayout, QWidget)
 
-from . import build, gamedata, gcmdesign
+from . import __version__, build, gamedata, gcmdesign
 
 APP_NAME = "Abyssal Lapidary Model Exporter"
 THIN_MM = 0.3
@@ -90,9 +90,14 @@ class Viewer:
         self.control = OrbitControl(self.view, cam)
         light = Qt3DCore.QEntity(cam)  # rides with the camera
         pl = Qt3DRender.QPointLight(light)
-        pl.setIntensity(1.1)
+        pl.setIntensity(0.9)
         light.addComponent(pl)
-        self.entities = []
+        fill = Qt3DCore.QEntity(self.root)
+        dl = Qt3DRender.QDirectionalLight(fill)
+        dl.setWorldDirection(QVector3D(-0.3, 0.4, -1))
+        dl.setIntensity(0.6)
+        fill.addComponent(dl)
+        self.entities, self.materials = [], []
         self.bounds = (np.zeros(3), np.ones(3))
         self.tmp = tempfile.TemporaryDirectory(prefix="alme_")
 
@@ -102,8 +107,8 @@ class Viewer:
     def show(self, parts):
         for e in self.entities:
             e.setParent(None)
-        self.entities = []
-        for i, p in enumerate(parts):
+        self.entities, self.materials = [], []
+        for p in parts:
             f = Path(self.tmp.name) / f"{id(p)}.obj"
             f.write_text(p.mesh.export(file_type="obj", include_normals=True, include_texture=False))
             ent = Qt3DCore.QEntity(self.root)
@@ -111,12 +116,13 @@ class Viewer:
             mesh.setSource(QUrl.fromLocalFile(str(f)))
             mat = Qt3DExtras.QPhongMaterial(ent)
             mat.setDiffuse(QColor(*p.rgb))
-            mat.setAmbient(QColor(*p.rgb).darker(300))
+            mat.setAmbient(QColor(*p.rgb).darker(180))
             mat.setSpecular(QColor(90, 90, 90))
             mat.setShininess(40)
             ent.addComponent(mesh)
             ent.addComponent(mat)
             self.entities.append(ent)
+            self.materials.append((mat, QColor(*p.rgb)))
         if parts:
             v = np.vstack([p.mesh.vertices for p in parts])
             self.bounds = (v.min(0), v.max(0))
@@ -125,6 +131,12 @@ class Viewer:
     def view_preset(self, name):
         yaw, pitch = {"reset": (-45, 25), "top": (-90, 89), "front": (0, 0), "side": (-90, 0)}[name]
         self.control.frame(*self.bounds, yaw=yaw, pitch=pitch)
+
+    def highlight(self, i):
+        for n, (mat, color) in enumerate(self.materials):
+            c = QColor(255, 60, 160) if n == i else color
+            mat.setDiffuse(c)
+            mat.setAmbient(c.darker(180))
 
     def set_visible(self, i, on):
         self.entities[i].setEnabled(on)
@@ -150,7 +162,7 @@ class Worker(QObject):
 class Main(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle(APP_NAME)
+        self.setWindowTitle(f"{APP_NAME} {__version__}")
         self.resize(1400, 860)
         self.game = gamedata.find_game()
         self.lib = None
@@ -185,6 +197,7 @@ class Main(QWidget):
         dbox = QGroupBox("2. Design")
         d = QVBoxLayout(dbox)
         self.designs = QListWidget()
+        self.designs.setMinimumHeight(90)
         self.designs.itemClicked.connect(lambda it: self.load(it.data(Qt.ItemDataRole.UserRole)))
         row = QHBoxLayout()
         refresh = QPushButton("Refresh")
@@ -227,6 +240,8 @@ class Main(QWidget):
         pl = QVBoxLayout(pbox)
         self.list = QListWidget()
         self.list.itemChanged.connect(self.toggle)
+        self.list.currentRowChanged.connect(self.viewer.highlight)
+        self.list.setToolTip("Click a part to light it up pink in the view.")
         prow = QHBoxLayout()
         for label, fn in (("All", lambda: self.check_all(True)), ("None", lambda: self.check_all(False)),
                           (f"Untick thinner than {THIN_MM} mm", self.untick_thin)):
@@ -238,7 +253,9 @@ class Main(QWidget):
         side.addWidget(pbox, 1)
 
         self.export_btn = QPushButton("Export 3MF...")
-        self.export_btn.setMinimumHeight(40)
+        self.export_btn.setMinimumHeight(44)
+        self.export_btn.setStyleSheet("QPushButton { background: #2d6cdf; color: white; font-weight: bold; border-radius: 6px; }"
+                                      "QPushButton:disabled { background: #9aa9c4; }")
         self.export_btn.clicked.connect(self.export)
         side.addWidget(self.export_btn)
 
@@ -258,7 +275,7 @@ class Main(QWidget):
         right.addWidget(self.viewer.widget(), 1)
         self.logbox = QPlainTextEdit()
         self.logbox.setReadOnly(True)
-        self.logbox.setMaximumHeight(110)
+        self.logbox.setMaximumHeight(70)
         right.addWidget(self.logbox)
         rw = QWidget()
         rw.setLayout(right)
@@ -356,7 +373,7 @@ class Main(QWidget):
         self.list.blockSignals(True)
         self.list.clear()
         for p in self.parts:
-            it = QListWidgetItem(f"{p.name}  ({p.material})")
+            it = QListWidgetItem(f"{p.name}    {p.material}")
             it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             it.setCheckState(Qt.CheckState.Checked)
             self.list.addItem(it)
@@ -425,7 +442,8 @@ class Main(QWidget):
         if not parts:
             return
         size = f"{'US' if self.system.currentIndex() == 0 else 'EU'}{self.size_box.currentText()}"
-        default = str(Path.home() / "Documents" / f"{self.info.get('name') or self.path.stem}_{size}.3mf")
+        name = self.info.get("name") or (self.path.stem if self.path else "design")
+        default = str(Path.home() / "Documents" / f"{name}_{size}.3mf")
         f, _ = QFileDialog.getSaveFileName(self, "Export 3MF", default, "3MF (*.3mf)")
         if f:
             build.write_3mf(parts, f, self.scale_box.value())
@@ -435,6 +453,9 @@ class Main(QWidget):
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
+    icon = gamedata.resource("icon.ico")
+    if icon.exists():
+        app.setWindowIcon(QIcon(str(icon)))
     w = Main()
     w.show()
     args = [a for a in sys.argv[1:] if a.endswith(".gcmdesign")]

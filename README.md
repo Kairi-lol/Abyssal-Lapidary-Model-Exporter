@@ -1,30 +1,65 @@
-# lapidary-export
+# Abyssal Lapidary Model Exporter
 
-Turns Abyssal Lapidary jewelry designs (`.gcmdesign`, your own or Steam Workshop ones) into 3MF files for printing or editing in Fusion. Every part comes out as its own named, colored object.
+Turns jewelry you design in Abyssal Lapidary into a 3MF file you can 3D print or edit in Fusion, Blender or a slicer. Works with your own designs and with ones you subscribed to on the Workshop.
 
-## Use
+Every part comes out as its own object (band, setting, gem, each ornament), sized to a real ring size.
 
-    python -m lapidary                          # app: open a design, preview, pick parts, export
-    python -m lapidary design.gcmdesign out.3mf --ring-size "US 7.0"
+This repo has no game files in it. The tool reads the parts from your own copy of the game.
 
-Your designs: `%LOCALAPPDATA%\GCMC\Saved\JewelryDesigns`
-Workshop designs: `C:\Program Files (x86)\Steam\steamapps\workshop\content\3797790`
+## Download
 
-The game has no real-world units. Rings are scaled so the band's inner diameter matches the ring size; at US 7 Sapphire comes out with a 1.3 mm wall and a 2.5 x 1.6 mm gem, which are normal ring proportions. Other pieces use the same scale as a US 7 ring unless you set the scale by hand.
+Grab `AbyssalLapidaryModelExporter.exe` from Releases. Put it in its own folder; it keeps its data next to itself.
 
-Needs Python with trimesh, numpy and PySide6.
+## First time setup
 
-## Part cache
+The game's files can only be read with a small map file that the game makes while running. The tool does this for you:
 
-The app reads part meshes from `cache/` (not in git, it's game content). To build it, or rebuild after a game update:
+1. Open the exporter.
+2. Click **Get parts from game**.
+3. The game starts by itself. Don't touch it. When the main menu loads, the tool closes the game, removes the mod and reads the parts. Takes a few minutes.
 
-    cd extractor
-    dotnet run -- dump ../cache
+You only do this once. Do it again if a game update breaks something.
 
-That needs `cache/Mappings.usmap`. If the dump starts failing after an update, make a new one: put UE4SS (experimental build) in `GCMC/Binaries/Win64`, start the game once, press Ctrl+Numpad 6 at the main menu, copy the `.usmap` from `ue4ss/` to `cache/Mappings.usmap`, then remove UE4SS again.
+## Exporting a design
 
-## Known gaps
+1. Pick a design from the list. Your saved designs and Workshop subscriptions show up there.
+2. Pick your ring size (US or EU).
+3. Untick any parts you don't want. Click a part to see which one it is.
+4. Click **Export 3MF**.
 
-- A part whose variant isn't set in the design uses the first variant listed in its data asset. That matched for the designs checked so far.
-- Some decorative parts are thinner than 0.1 mm at real size (Sapphire's small tori). Thicken or drop them before printing.
-- Ornament meshes from the game aren't always closed solids, so expect to repair or merge in Fusion before printing.
+Turn: left drag. Move: right drag. Zoom: scroll wheel.
+
+## Adding and removing the mod yourself
+
+**Get parts from game** adds and removes the mod on its own. If you want to do it by hand, use the **Add mod** and **Remove mod** buttons.
+
+The mod is UE4SS plus a tiny script that saves the map file. It goes in:
+
+    <game folder>\GCMC\Binaries\Win64\
+
+as `dwmapi.dll` and a `ue4ss` folder. Removing it deletes both. If you already had UE4SS for other mods, Remove mod only takes out our script and leaves the rest alone.
+
+If anything goes wrong, Steam > right click Abyssal Lapidary > Properties > Installed Files > **Verify integrity of game files** puts the game back to stock.
+
+## Things to know
+
+- Some tiny details are thinner than a printer can make. The **Untick thinner than 0.3 mm** button finds them.
+- Some ornament meshes aren't fully closed, so you may need to repair them before merging everything into one body.
+- Earrings, necklaces and crowns use the same scale as a US 7 ring. Change the scale box if you need them bigger or smaller.
+- Please don't sell prints of other people's Workshop designs.
+
+## Building from source
+
+Needs Python 3.12+, .NET 10 SDK, and `pip install trimesh numpy PySide6 pyinstaller`.
+
+    python build_exe.py
+
+Run without building: `python -m lapidary`
+
+## Credits
+
+- [UE4SS](https://github.com/UE4SS-RE/RE-UE4SS) for the map file
+- [CUE4Parse](https://github.com/FabianFG/CUE4Parse) for reading the game files
+- [trimesh](https://github.com/mikedh/trimesh) and Qt for the rest
+
+Not made by or affiliated with Light Worm or XD. Abyssal Lapidary belongs to them.
