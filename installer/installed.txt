@@ -1,0 +1,1 @@
+Installed copy. Data lives in %LOCALAPPDATA%\AbyssalLapidaryModelExporter.

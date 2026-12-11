@@ -1,3 +1,5 @@
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -21,4 +23,13 @@ if icon.exists():
     args += ["--icon", str(icon), "--add-data", f"{icon};."]
 args.append(str(root / "run.py"))
 subprocess.run(args, cwd=root, check=True)
-print("built", root / "dist" / "AbyssalLapidaryModelExporter.exe")
+sys.path.insert(0, str(root))
+from lapidary import __version__
+
+exe = root / "dist" / "AbyssalLapidaryModelExporter.exe"
+shutil.copyfile(exe, root / "dist" / "AbyssalLapidaryModelExporter-portable.exe")
+iscc = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Inno Setup 6" / "ISCC.exe"
+if not iscc.exists():
+    iscc = Path(r"C:\Program Files (x86)\Inno Setup 6\ISCC.exe")
+subprocess.run([str(iscc), f"/DAppVersion={__version__}", "/Q", str(root / "installer" / "setup.iss")], check=True)
+print("built", root / "dist" / "AbyssalLapidaryModelExporter-portable.exe", "and", root / "dist" / "AbyssalLapidaryModelExporter-setup.exe")

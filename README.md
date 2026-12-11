@@ -10,7 +10,12 @@ This repo has no game files in it. The tool reads the parts from your own copy o
 
 ## Download
 
-Grab `AbyssalLapidaryModelExporter.exe` from Releases. Put it in its own folder; it keeps its data next to itself.
+From [Releases](https://github.com/Kairi-lol/Abyssal-Lapidary-Model-Exporter/releases), pick one:
+
+- `AbyssalLapidaryModelExporter-setup.exe` installs it for your user (no admin needed) with a Start menu shortcut. Uninstall from Windows Settings like any app.
+- `AbyssalLapidaryModelExporter-portable.exe` is a single file. Put it in its own folder; it keeps its data in a `data` folder next to itself.
+
+The app checks this page when it starts. If there's a newer version an **Update** button shows up; nothing changes until you click it.
 
 ## First time setup
 
@@ -63,9 +68,11 @@ If anything goes wrong, Steam > right click Abyssal Lapidary > Properties > Inst
 
 ## Building from source
 
-Needs Python 3.12+, .NET 10 SDK, and `pip install trimesh numpy PySide6 pyinstaller`.
+Needs Python 3.12+, .NET 10 SDK, [Inno Setup 6](https://jrsoftware.org/isinfo.php), and `pip install trimesh numpy PySide6 pyinstaller`.
 
     python build_exe.py
+
+Both files end up in `dist`.
 
 Run without building: `python -m lapidary`
 

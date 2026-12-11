@@ -13,7 +13,7 @@ from pathlib import Path
 APP_ID = "3797790"
 UE4SS_RELEASE = "https://api.github.com/repos/UE4SS-RE/RE-UE4SS/releases/tags/experimental-latest"
 MOD_NAME = "LapidaryMapDump"
-MARKER = ".added-by-lapidary-export"
+MARKER = ".added-by-model-exporter"
 
 MOD_LUA = """local done = false
 LoopAsync(2000, function()
@@ -38,7 +38,12 @@ def app_dir() -> Path:
 
 
 def data_dir() -> Path:
-    d = app_dir() / "data" if getattr(sys, "frozen", False) else app_dir() / "cache"
+    if not getattr(sys, "frozen", False):
+        d = app_dir() / "cache"
+    elif (app_dir() / "installed.txt").exists():
+        d = Path(os.environ["LOCALAPPDATA"]) / "AbyssalLapidaryModelExporter"
+    else:
+        d = app_dir() / "data"
     d.mkdir(parents=True, exist_ok=True)
     return d
 
@@ -94,7 +99,8 @@ def bin_dir(game: Path) -> Path:
 
 
 def mod_installed(game: Path) -> bool:
-    return (bin_dir(game) / "ue4ss" / "Mods" / MOD_NAME).exists()
+    b = bin_dir(game)
+    return (b / MARKER).exists() or (b / "ue4ss" / "Mods" / MOD_NAME).exists()
 
 
 def have_parts() -> bool:
@@ -112,7 +118,7 @@ def install_mod(game: Path, log=print):
         blob = urllib.request.urlopen(asset["browser_download_url"], timeout=120).read()
         with zipfile.ZipFile(io.BytesIO(blob)) as z:
             z.extractall(b)
-        (ue / MARKER).write_text("UE4SS was added by Lapidary Export; removing the mod deletes it again.\n")
+        (b / MARKER).write_text("UE4SS was added by Abyssal Lapidary Model Exporter. Remove mod deletes it again.\n")
         ini = ue / "UE4SS-settings.ini"
         s = ini.read_text(encoding="utf-8", errors="ignore")
         s = re.sub(r"(?m)^MajorVersion =.*$", "MajorVersion = 5", s)
@@ -131,12 +137,27 @@ def install_mod(game: Path, log=print):
     log("Mod added to the game.")
 
 
+def _retry(fn, tries=15):
+    for i in range(tries):
+        try:
+            return fn()
+        except PermissionError:
+            if i == tries - 1:
+                raise
+            time.sleep(1)
+
+
 def remove_mod(game: Path, log=print):
     b = bin_dir(game)
     ue = b / "ue4ss"
-    if (ue / MARKER).exists():
-        shutil.rmtree(ue)
-        (b / "dwmapi.dll").unlink(missing_ok=True)
+    if game_running():
+        log("Closing the game first...")
+        close_game()
+    if (b / MARKER).exists() or (ue / MARKER).exists():
+        if ue.exists():
+            _retry(lambda: shutil.rmtree(ue))
+        _retry(lambda: (b / "dwmapi.dll").unlink(missing_ok=True))
+        (b / MARKER).unlink(missing_ok=True)
         log("Mod and UE4SS removed. The game folder is back to normal.")
         return
     if ue.exists():
@@ -158,6 +179,9 @@ def game_running() -> bool:
 def close_game():
     subprocess.run(["taskkill", "/IM", "GCMC-Win64-Shipping.exe", "/F"], capture_output=True,
                    creationflags=subprocess.CREATE_NO_WINDOW)
+    end = time.time() + 30
+    while game_running() and time.time() < end:
+        time.sleep(0.5)
 
 
 def make_map(game: Path, log=print, timeout=600) -> Path:

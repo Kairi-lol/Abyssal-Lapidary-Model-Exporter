@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDoubleSpinBox, QFileDia
                                QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit,
                                QPushButton, QSplitter, QVBoxLayout, QWidget)
 
-from . import __version__, build, gamedata, gcmdesign
+from . import __version__, build, gamedata, gcmdesign, updater
 
 APP_NAME = "Abyssal Lapidary Model Exporter"
 THIN_MM = 0.3
@@ -141,6 +141,7 @@ class Viewer:
 
 
 class Worker(QObject):
+    update_found = Signal(str, str)
     message = Signal(str)
     done = Signal(bool)
 
@@ -263,6 +264,11 @@ class Main(QWidget):
             b = QPushButton(label)
             b.clicked.connect(lambda _=False, k=key: self.viewer.view_preset(k))
             vrow.addWidget(b)
+        self.update_btn = QPushButton()
+        self.update_btn.setStyleSheet("QPushButton { background: #2f9e44; color: white; font-weight: bold; border-radius: 6px; padding: 4px 10px; }")
+        self.update_btn.hide()
+        self.update_btn.clicked.connect(self.do_update)
+        vrow.addWidget(self.update_btn)
         vrow.addStretch(1)
         vrow.addWidget(QLabel("Left drag: turn   Right drag: move   Wheel: zoom"))
         right.addLayout(vrow)
@@ -283,6 +289,8 @@ class Main(QWidget):
         self.fill_sizes()
         self.update_game_status()
         self.fill_designs()
+        self.worker.update_found.connect(self.show_update)
+        threading.Thread(target=self.check_update, daemon=True).start()
 
     def update_game_status(self):
         busy = getattr(self, "_busy", False)
@@ -302,7 +310,33 @@ class Main(QWidget):
         self.update_game_status()
         self.worker.run(fn)
 
+    def check_update(self):
+        try:
+            found = updater.check()
+        except Exception:
+            return
+        if found:
+            self.worker.update_found.emit(*found)
+
+    def show_update(self, version, url):
+        self._update_url = url
+        self.update_btn.setText(f"Update to {version}")
+        self.update_btn.show()
+
+    def do_update(self):
+        self.update_btn.setEnabled(False)
+        self.log("Downloading the update...")
+
+        def job(log):
+            if updater.apply(self._update_url, log):
+                log("Restarting with the new version...")
+                self._restart = True
+        self.run_job(job)
+
     def job_done(self, ok):
+        if getattr(self, "_restart", False):
+            QApplication.instance().quit()
+            return
         self._busy = False
         self.lib = None
         self.update_game_status()
@@ -317,7 +351,10 @@ class Main(QWidget):
             try:
                 gamedata.make_map(game, log)
             finally:
-                gamedata.remove_mod(game, log)
+                try:
+                    gamedata.remove_mod(game, log)
+                except OSError as e:
+                    log(f"Couldn't remove the mod yet ({e}). Click Remove mod in a moment.")
             gamedata.extract(game, log)
             log("Done. Pick a design.")
         self.run_job(job)
