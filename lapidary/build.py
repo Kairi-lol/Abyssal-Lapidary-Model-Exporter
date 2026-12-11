@@ -1,10 +1,11 @@
 import json
+import os
+from concurrent.futures import ThreadPoolExecutor
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-import trimesh
 
 from . import gamedata, gcmdesign
 
@@ -22,11 +23,35 @@ DEFAULT_RING_UNITS = 22.075
 
 
 @dataclass
+class Mesh:
+    vertices: np.ndarray
+    faces: np.ndarray
+
+    @classmethod
+    def merged(cls, vertices, faces):
+        v, inv = np.unique(np.round(np.asarray(vertices, np.float64), 6), axis=0, return_inverse=True)
+        f = inv.reshape(-1)[np.asarray(faces, np.int64)]
+        f = f[(f[:, 0] != f[:, 1]) & (f[:, 1] != f[:, 2]) & (f[:, 0] != f[:, 2])]
+        return cls(v, f)
+
+
+def load_obj(path) -> Mesh:
+    v, f = [], []
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            if line.startswith("v "):
+                v.append(line.split()[1:4])
+            elif line.startswith("f "):
+                f.append([int(x.split("/")[0]) - 1 for x in line.split()[1:4]])
+    return Mesh.merged(np.array(v, np.float64), np.array(f, np.int64).reshape(-1, 3))
+
+
+@dataclass
 class Part:
     name: str
     material: str
     rgb: tuple
-    mesh: trimesh.Trimesh
+    mesh: Mesh
 
 
 def short(path: str) -> str:
@@ -83,11 +108,12 @@ class Library:
     def props(self, name):
         return (self.assets.get(name) or {}).get("Properties") or {}
 
-    def mesh(self, name) -> trimesh.Trimesh:
+    def keep(self, names):
+        self._meshes = {n: m for n, m in self._meshes.items() if n in names}
+
+    def mesh(self, name) -> Mesh:
         if name not in self._meshes:
-            m = trimesh.load(self.cache / "meshes" / f"{name}.obj", process=False, force="mesh")
-            m.merge_vertices()
-            self._meshes[name] = m
+            self._meshes[name] = load_obj(self.cache / "meshes" / f"{name}.obj")
         return self._meshes[name]
 
     def resolve(self, comp: str, variant: str):
@@ -104,19 +130,22 @@ class Library:
         return name, _ue_xform(xf)
 
 
-def _place(mesh: trimesh.Trimesh, m: np.ndarray) -> trimesh.Trimesh:
-    out = mesh.copy()
-    out.apply_transform(m)
+def _place(mesh: Mesh, m: np.ndarray) -> Mesh:
+    v = mesh.vertices @ m[:3, :3].T + m[:3, 3]
     # UE is left-handed, so flipping Y also fixes the face winding
-    out.vertices[:, 1] *= -1
-    return out
+    v[:, 1] *= -1
+    f = mesh.faces[:, ::-1] if np.linalg.det(m[:3, :3]) < 0 else mesh.faces
+    return Mesh(v, f.copy())
+
+
+POOL = ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4))
 
 
 def build(design_path, lib: Library):
     pkg = gcmdesign.load(design_path)["Package"]
     actor = pkg["JewelryActorInfo"]
     gems = {gid: payload for gid, payload in actor.get("GemPayloads", [])}
-    parts, missing = [], []
+    missing, jobs = [], []
     mirror = np.diag([1.0, -1.0, 1.0, 1.0])
     for i, c in enumerate(actor["CompInfos"]):
         comp = short(c["DA_Comp"])
@@ -130,20 +159,39 @@ def build(design_path, lib: Library):
                 missing.append(f"{comp} (gem data missing)")
                 continue
             md = payload["MeshData"]
-            gem = trimesh.Trimesh(np.array(md["Vertices"]), np.array(md["Triangles"]).reshape(-1, 3))
-            gem.merge_vertices()
+            gem = Mesh.merged(np.array(md["Vertices"]), np.array(md["Triangles"]).reshape(-1, 3))
             mineral = md.get("MineralRowName") or "Gem"
-            parts.append(Part(f"{i + 1:02d} Gem ({mineral})", mineral, GEM_RGB.get(mineral, (120, 180, 230)), _place(gem, rel @ scale)))
+            jobs.append((f"{i + 1:02d} Gem ({mineral})", mineral, GEM_RGB.get(mineral, (120, 180, 230)), gem, rel @ scale))
             continue
         mesh_name, extra = lib.resolve(comp, short(c.get("CompVariant") or ""))
         if not mesh_name or not (lib.cache / "meshes" / f"{mesh_name}.obj").exists():
             missing.append(comp)
             continue
         label = friendly(comp, mesh_name) + (" (mirrored)" if c.get("Mirrored") else "")
-        parts.append(Part(f"{i + 1:02d} {label}", metal, METAL_RGB.get(metal, (180, 180, 180)), _place(lib.mesh(mesh_name), rel @ extra @ scale)))
+        jobs.append((f"{i + 1:02d} {label}", metal, METAL_RGB.get(metal, (180, 180, 180)), mesh_name, rel @ extra @ scale))
+
+    names = {j[3] for j in jobs if isinstance(j[3], str)}
+    list(POOL.map(lib.mesh, names))
+    lib.keep(names)
+    parts = list(POOL.map(lambda j: Part(j[0], j[1], j[2], _place(lib.mesh(j[3]) if isinstance(j[3], str) else j[3], j[4])), jobs))
     info = {"type": str(actor.get("JewelryType", "")).split("::")[-1], "missing": missing,
             "name": (pkg.get("Metadata") or {}).get("DisplayName") or Path(design_path).stem}
     return parts, info
+
+
+def preview_obj(mesh: Mesh) -> str:
+    v, f = mesh.vertices, mesh.faces
+    fn = np.cross(v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]])
+    vn = np.zeros_like(v)
+    for k in range(3):
+        np.add.at(vn, f[:, k], fn)
+    vn /= np.maximum(np.linalg.norm(vn, axis=1, keepdims=True), 1e-12)
+    idx = f + 1
+    return "".join([
+        "".join(f"v {x:.5f} {y:.5f} {z:.5f}\n" for x, y, z in v),
+        "".join(f"vn {x:.4f} {y:.4f} {z:.4f}\n" for x, y, z in vn),
+        "".join(f"f {a}//{a} {b}//{b} {c}//{c}\n" for a, b, c in idx),
+    ])
 
 
 def ring_inner_diameter(parts) -> float | None:

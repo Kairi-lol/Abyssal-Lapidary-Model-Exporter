@@ -76,11 +76,11 @@ These are made for resin printers. A ring is too small and detailed for most FDM
 
 ## Building from source
 
-Needs Python 3.12+, .NET 10 SDK, [Inno Setup 6](https://jrsoftware.org/isinfo.php), and `pip install trimesh numpy PySide6 pyinstaller`.
+Needs Python 3.12+, .NET 10 SDK, [Inno Setup 6](https://jrsoftware.org/isinfo.php), and `pip install numpy PySide6 pyinstaller` (plus `trimesh pytest` for the tests).
 
     python build_exe.py
 
-Both files end up in `dist`.
+Both files end up in `build`.
 
 Run without building: `python -m lapidary`
 

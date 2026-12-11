@@ -1,4 +1,5 @@
 import math
+import shutil
 import sys
 import tempfile
 import threading
@@ -102,16 +103,30 @@ class Viewer:
     def widget(self):
         return QWidget.createWindowContainer(self.view)
 
-    def show(self, parts):
+    def prepare(self, parts):
+        self._n = getattr(self, "_n", 0) + 1
+        folder = Path(self.tmp.name) / str(self._n)
+        folder.mkdir()
+
+        def write(item):
+            i, p = item
+            f = folder / f"{i}.obj"
+            f.write_text(build.preview_obj(p.mesh))
+            return str(f)
+        return list(build.POOL.map(write, enumerate(parts)))
+
+    def show(self, parts, files):
         for e in self.entities:
             e.setParent(None)
+            e.deleteLater()
         self.entities, self.materials = [], []
-        for p in parts:
-            f = Path(self.tmp.name) / f"{id(p)}.obj"
-            f.write_text(p.mesh.export(file_type="obj", include_normals=True, include_texture=False))
+        old = [d for d in Path(self.tmp.name).iterdir() if d.name != Path(files[0]).parent.name] if files else []
+        for d in old:
+            shutil.rmtree(d, ignore_errors=True)
+        for p, f in zip(parts, files):
             ent = Qt3DCore.QEntity(self.root)
             mesh = Qt3DRender.QMesh(ent)
-            mesh.setSource(QUrl.fromLocalFile(str(f)))
+            mesh.setSource(QUrl.fromLocalFile(f))
             mat = Qt3DExtras.QPhongMaterial(ent)
             mat.setDiffuse(QColor(*p.rgb))
             mat.setAmbient(QColor(*p.rgb).darker(180))
@@ -143,6 +158,8 @@ class Viewer:
 class Worker(QObject):
     update_found = Signal(str, str)
     update_checked = Signal()
+    loaded = Signal(object)
+    load_failed = Signal(str)
     message = Signal(str)
     done = Signal(bool)
 
@@ -294,6 +311,8 @@ class Main(QWidget):
         self.update_game_status()
         self.fill_designs()
         self.worker.update_found.connect(self.show_update)
+        self.worker.loaded.connect(self.loaded)
+        self.worker.load_failed.connect(self.load_failed)
         self.worker.update_checked.connect(lambda: self.check_btn.setEnabled(True))
         self.start_update_check(manual=False)
 
@@ -408,17 +427,34 @@ class Main(QWidget):
             self.load(f)
 
     def load(self, path):
-        if not path:
+        if not path or getattr(self, "_loading", False):
             return
         if not gamedata.have_parts():
             QMessageBox.information(self, APP_NAME, "Read the parts from the game first (step 1).")
             return
-        try:
-            self.lib = self.lib or build.Library()
-            self.parts, self.info = build.build(path, self.lib)
-        except Exception as e:
-            QMessageBox.critical(self, APP_NAME, f"Couldn't read this design.\n\n{e}")
-            return
+        self._loading = True
+        self.designs.setEnabled(False)
+        self.log("Loading...")
+
+        def go():
+            try:
+                self.lib = self.lib or build.Library()
+                parts, info = build.build(path, self.lib)
+                files = self.viewer.prepare(parts)
+                self.worker.loaded.emit((path, parts, info, files))
+            except Exception as e:
+                self.worker.load_failed.emit(str(e))
+        threading.Thread(target=go, daemon=True).start()
+
+    def load_failed(self, msg):
+        self._loading = False
+        self.designs.setEnabled(True)
+        QMessageBox.critical(self, APP_NAME, f"Couldn't read this design.\n\n{msg}")
+
+    def loaded(self, result):
+        path, self.parts, self.info, files = result
+        self._loading = False
+        self.designs.setEnabled(True)
         self.path = Path(path)
         miss = sorted(set(self.info["missing"]))
         self.log(f"Loaded {self.info['name']}: {self.info['type'].lower()}, {len(self.parts)} parts"
@@ -431,7 +467,7 @@ class Main(QWidget):
             it.setCheckState(Qt.CheckState.Checked)
             self.list.addItem(it)
         self.list.blockSignals(False)
-        self.viewer.show(self.parts)
+        self.viewer.show(self.parts, files)
         self.rescale()
         self.update_game_status()
 
@@ -501,6 +537,19 @@ class Main(QWidget):
             self.log(f"Saved {len(parts)} parts to {f}")
 
 
+def install_crash_log(window):
+    def write(text):
+        try:
+            with open(gamedata.data_dir() / "error.log", "a", encoding="utf-8") as f:
+                f.write(text + "\n")
+        except OSError:
+            pass
+        window.worker.message.emit("Something went wrong. Details are in error.log in the data folder.")
+
+    sys.excepthook = lambda t, v, tb: write("".join(traceback.format_exception(t, v, tb)))
+    threading.excepthook = lambda a: write("".join(traceback.format_exception(a.exc_type, a.exc_value, a.exc_traceback)))
+
+
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
@@ -508,6 +557,7 @@ def main():
     if icon.exists():
         app.setWindowIcon(QIcon(str(icon)))
     w = Main()
+    install_crash_log(w)
     w.show()
     args = [a for a in sys.argv[1:] if a.endswith(".gcmdesign")]
     if args:

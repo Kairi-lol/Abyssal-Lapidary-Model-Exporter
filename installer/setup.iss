@@ -1,4 +1,7 @@
 #define AppName "Abyssal Lapidary Model Exporter"
+#ifndef AppExe
+  #define AppExe "..\build\AbyssalLapidaryModelExporter.exe"
+#endif
 #ifndef AppVersion
   #define AppVersion "0.0.0"
 #endif
@@ -13,7 +16,7 @@ DefaultDirName={localappdata}\Programs\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
-OutputDir=..\dist
+OutputDir=..\build
 OutputBaseFilename=AbyssalLapidaryModelExporter-setup
 SetupIconFile=..\assets\icon.ico
 UninstallDisplayIcon={app}\AbyssalLapidaryModelExporter.exe
@@ -27,7 +30,7 @@ CloseApplications=yes
 Name: "desktopicon"; Description: "Desktop shortcut"; Flags: unchecked
 
 [Files]
-Source: "..\dist\AbyssalLapidaryModelExporter.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#AppExe}"; DestDir: "{app}"; DestName: "AbyssalLapidaryModelExporter.exe"; Flags: ignoreversion
 Source: "installed.txt"; DestDir: "{app}"
 
 [Icons]

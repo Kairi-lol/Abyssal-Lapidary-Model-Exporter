@@ -18,11 +18,16 @@ def test_xform_rotation_and_scale():
     assert np.allclose(m @ [1, 0, 0, 1], [0, 2, 5, 1])
 
 
+def volume(m):
+    v = m.vertices[m.faces]
+    return np.einsum("ij,ij->i", v[:, 0], np.cross(v[:, 1], v[:, 2])).sum() / 6
+
+
 def test_place_keeps_faces_outward_when_mirrored():
-    box = trimesh.creation.box()
-    box.invert()
+    t = trimesh.creation.box()
+    box = build.Mesh(t.vertices, t.faces[:, ::-1])
     for mirror in (np.eye(4), np.diag([1.0, -1, 1, 1])):
-        assert build._place(box, mirror).volume > 0
+        assert volume(build._place(box, mirror)) > 0
 
 
 def test_unwrap_roundtrip():
@@ -33,7 +38,8 @@ def test_unwrap_roundtrip():
 
 
 def test_3mf_is_valid_xml(tmp_path):
-    p = build.Part("a", "Gold", (1, 2, 3), trimesh.creation.box())
+    t = trimesh.creation.box()
+    p = build.Part("a", "Gold", (1, 2, 3), build.Mesh(t.vertices, t.faces))
     out = tmp_path / "t.3mf"
     build.write_3mf([p, p], out, 2.0)
     with zipfile.ZipFile(out) as z:
@@ -73,3 +79,18 @@ def test_ring_sizes():
 def test_design_name():
     if SAPPHIRE.exists():
         assert gcmdesign.name_of(SAPPHIRE) == "蓝宝石"
+
+
+def test_preview_obj_normals_point_out():
+    t = trimesh.creation.box()
+    text = build.preview_obj(build.Mesh(t.vertices, t.faces))
+    vn = np.array([[float(x) for x in l.split()[1:]] for l in text.splitlines() if l.startswith("vn ")])
+    v = np.array([[float(x) for x in l.split()[1:]] for l in text.splitlines() if l.startswith("v ")])
+    assert (np.einsum("ij,ij->i", vn, v) > 0).all()
+
+
+def test_obj_merge(tmp_path):
+    f = tmp_path / "q.obj"
+    f.write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 0 0\nv 1 1 0\nf 1 2 3\nf 4 5 3\n")
+    m = build.load_obj(f)
+    assert len(m.vertices) == 4 and len(m.faces) == 2
