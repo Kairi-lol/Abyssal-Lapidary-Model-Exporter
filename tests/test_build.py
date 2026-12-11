@@ -41,3 +41,26 @@ def test_3mf_is_valid_xml(tmp_path):
         root = ET.fromstring(z.read("3D/3dmodel.model"))
     ns = "{http://schemas.microsoft.com/3dmanufacturing/core/2015/02}"
     assert len(root.findall(f"{ns}resources/{ns}object")) == 2
+
+
+SAPPHIRE = Path(r"C:\Program Files (x86)\Steam\steamapps\workshop\content\3797790\3852855689"
+                r"\1A5C19B44D340B4E6FAD17B4D70A58C4.gcmdesign")
+
+
+def test_ring_scale_matches_ring_size(tmp_path):
+    import pytest
+    if not SAPPHIRE.exists() or not (build.CACHE / "parts.json").exists():
+        pytest.skip("needs the workshop design and the part cache")
+    parts, info = build.build(SAPPHIRE, build.Library())
+    assert not info["missing"]
+    scale = build.RING_SIZES_MM["US 7.0"] / build.ring_inner_diameter(parts)
+    out = tmp_path / "s.3mf"
+    build.write_3mf(parts, out, scale)
+    ns = "{http://schemas.microsoft.com/3dmanufacturing/core/2015/02}"
+    root = ET.fromstring(zipfile.ZipFile(out).read("3D/3dmodel.model"))
+    band = next(o for o in root.iter(f"{ns}object") if "BaseRing" in o.get("name"))
+    v = np.array([[float(x.get(a)) for a in "xyz"] for x in band.iter(f"{ns}vertex")])
+    r = np.hypot(v[:, 1] - v[:, 1].mean(), v[:, 2] - v[:, 2].mean())
+    assert abs(2 * r.min() - 17.32) < 0.05
+    metrics = dict(gcmdesign.load(SAPPHIRE)["Package"]["JewelryActorInfo"]["Metrics"])
+    assert abs(metrics["E_JewelryMetric::NewEnumerator1"] - 2.8) < 1e-9

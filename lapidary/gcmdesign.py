@@ -112,7 +112,7 @@ def read_value(r, ty, size=None, in_container=False):
             return v
         return r.fstr()
     if t == "ByteProperty":
-        if len(ty) > 1 and ty[1][0] != "None" and not in_container:
+        if len(ty) > 1 and ty[1][0] != "None":  # enum-typed bytes are stored by name
             return r.fstr()
         return r.u("<B")
     if t == "ArrayProperty":
