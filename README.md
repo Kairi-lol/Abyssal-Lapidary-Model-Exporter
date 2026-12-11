@@ -1,3 +1,5 @@
+<img src="assets/icon.png" width="128" align="right">
+
 # Abyssal Lapidary Model Exporter
 
 Turns jewelry you design in Abyssal Lapidary into a 3MF file you can 3D print or edit in Fusion, Blender or a slicer. Works with your own designs and with ones you subscribed to on the Workshop.
@@ -19,6 +21,17 @@ The game's files can only be read with a small map file that the game makes whil
 3. The game starts by itself. Don't touch it. When the main menu loads, the tool closes the game, removes the mod and reads the parts. Takes a few minutes.
 
 You only do this once. Do it again if a game update breaks something.
+
+## Where your designs come from
+
+The tool doesn't need the game running to see your designs. It reads the files the game already saves:
+
+- Your designs: `%LOCALAPPDATA%\GCMC\Saved\JewelryDesigns`. Save a design in the game's jewelry workbench and it shows up here.
+- Workshop designs: Steam downloads these when you subscribe, into `steamapps\workshop\content\3797790`.
+
+The list updates when you switch back to the tool, so save in the game, alt-tab over, and the new design is there. **Refresh** does the same by hand. **Open file** lets you pick a `.gcmdesign` from anywhere else.
+
+You don't need to run **Get parts from game** again for new designs. Only do that after a game update adds new pieces; the tool tells you when a design uses a piece it doesn't have.
 
 ## Exporting a design
 

@@ -159,6 +159,7 @@ class Worker(QObject):
 class Main(QWidget):
     def __init__(self):
         super().__init__()
+        self._seen = None
         self.setWindowTitle(f"{APP_NAME} {__version__}")
         self.resize(1400, 860)
         self.game = gamedata.find_game()
@@ -324,18 +325,28 @@ class Main(QWidget):
     def log(self, text):
         self.logbox.appendPlainText(text)
 
+    def design_files(self):
+        out = []
+        for label, folder in (("Yours", gamedata.designs_dir()), ("Workshop", gamedata.workshop_dir())):
+            if folder and folder.exists():
+                files = sorted(folder.rglob("*.gcmdesign"), key=lambda p: p.stat().st_mtime, reverse=True)
+                out += [(label, f, f.stat().st_mtime) for f in files]
+        return out
+
+    def changeEvent(self, ev):
+        super().changeEvent(ev)
+        if ev.type() == QEvent.Type.ActivationChange and self.isActiveWindow() and self.design_files() != self._seen:
+            self.fill_designs()
+
     def fill_designs(self):
         self.designs.clear()
-        groups = [("Yours", gamedata.designs_dir()), ("Workshop", gamedata.workshop_dir())]
-        for label, folder in groups:
-            if not folder or not folder.exists():
-                continue
-            for f in sorted(folder.rglob("*.gcmdesign"), key=lambda p: p.stat().st_mtime, reverse=True):
-                name = gcmdesign.name_of(f) or f.stem
-                it = QListWidgetItem(f"{name}    ({label})")
-                it.setData(Qt.ItemDataRole.UserRole, str(f))
-                it.setToolTip(str(f))
-                self.designs.addItem(it)
+        self._seen = self.design_files()
+        for label, f, _ in self._seen:
+            name = gcmdesign.name_of(f) or f.stem
+            it = QListWidgetItem(f"{name}    ({label})")
+            it.setData(Qt.ItemDataRole.UserRole, str(f))
+            it.setToolTip(str(f))
+            self.designs.addItem(it)
         if not self.designs.count():
             self.designs.addItem("No designs found. Save one in the game or subscribe on the Workshop.")
 
