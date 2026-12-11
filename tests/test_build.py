@@ -42,8 +42,8 @@ def test_3mf_is_valid_xml(tmp_path):
     assert len(root.findall(f"{ns}resources/{ns}object")) == 2
 
 
-SAPPHIRE = Path(r"C:\Program Files (x86)\Steam\steamapps\workshop\content\3797790\3852855689"
-                r"\1A5C19B44D340B4E6FAD17B4D70A58C4.gcmdesign")
+_ws = build.gamedata.workshop_dir()
+SAPPHIRE = next((_ws / "3852855689").glob("*.gcmdesign"), Path("missing")) if _ws and (_ws / "3852855689").exists() else Path("missing")
 
 
 def test_ring_scale_matches_ring_size(tmp_path):
