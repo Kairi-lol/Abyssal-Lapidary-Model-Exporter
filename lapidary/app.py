@@ -142,6 +142,7 @@ class Viewer:
 
 class Worker(QObject):
     update_found = Signal(str, str)
+    update_checked = Signal()
     message = Signal(str)
     done = Signal(bool)
 
@@ -269,6 +270,9 @@ class Main(QWidget):
         self.update_btn.hide()
         self.update_btn.clicked.connect(self.do_update)
         vrow.addWidget(self.update_btn)
+        self.check_btn = QPushButton("Check for updates")
+        self.check_btn.clicked.connect(lambda: self.start_update_check(manual=True))
+        vrow.addWidget(self.check_btn)
         vrow.addStretch(1)
         vrow.addWidget(QLabel("Left drag: turn   Right drag: move   Wheel: zoom"))
         right.addLayout(vrow)
@@ -290,7 +294,8 @@ class Main(QWidget):
         self.update_game_status()
         self.fill_designs()
         self.worker.update_found.connect(self.show_update)
-        threading.Thread(target=self.check_update, daemon=True).start()
+        self.worker.update_checked.connect(lambda: self.check_btn.setEnabled(True))
+        self.start_update_check(manual=False)
 
     def update_game_status(self):
         busy = getattr(self, "_busy", False)
@@ -310,13 +315,22 @@ class Main(QWidget):
         self.update_game_status()
         self.worker.run(fn)
 
-    def check_update(self):
+    def start_update_check(self, manual):
+        self.check_btn.setEnabled(False)
+        threading.Thread(target=self.check_update, args=(manual,), daemon=True).start()
+
+    def check_update(self, manual):
         try:
             found = updater.check()
-        except Exception:
-            return
-        if found:
-            self.worker.update_found.emit(*found)
+            if found:
+                self.worker.update_found.emit(*found)
+            elif manual:
+                self.worker.message.emit(f"You're on the latest version ({__version__}).")
+        except Exception as e:
+            if manual:
+                why = "no release on GitHub yet" if "404" in str(e) else str(e)
+                self.worker.message.emit(f"Couldn't check for updates: {why}.")
+        self.worker.update_checked.emit()
 
     def show_update(self, version, url):
         self._update_url = url
