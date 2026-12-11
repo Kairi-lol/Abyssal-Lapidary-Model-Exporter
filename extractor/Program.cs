@@ -6,37 +6,44 @@ using CUE4Parse.UE4.Versions;
 using CUE4Parse.UE4.Assets.Exports.StaticMesh;
 using Newtonsoft.Json;
 
-var gameDir = @"C:\Program Files (x86)\Steam\steamapps\common\Abyssal Lapidary\GCMC\Content\Paks";
-var oodle = Path.Combine(AppContext.BaseDirectory, OodleHelper.OODLE_NAME_CURRENT);
+// usage: extractor <mode> <paks dir> <mappings.usmap> <work dir> [arg]
+//   dump: write parts.json and meshes/*.obj into <work dir>
+if (args.Length < 4) { Console.Error.WriteLine("usage: extractor dump|list|json <paks dir> <usmap> <work dir> [arg]"); return 2; }
+var gameDir = args[1];
+var workDir = args[3];
+Directory.CreateDirectory(workDir);
+var oodle = Path.Combine(workDir, OodleHelper.OODLE_NAME_CURRENT);
 if (!File.Exists(oodle)) OodleHelper.DownloadOodleDll(ref oodle);
 OodleHelper.Initialize(oodle);
 
 var provider = new DefaultFileProvider(gameDir, SearchOption.TopDirectoryOnly, new VersionContainer(EGame.GAME_UE5_7));
-provider.MappingsContainer = new CUE4Parse.MappingsProvider.Usmap.FileUsmapTypeMappingsProvider(Path.Combine(AppContext.BaseDirectory, @"..\..\..\..\cache\Mappings.usmap"));
+provider.MappingsContainer = new CUE4Parse.MappingsProvider.Usmap.FileUsmapTypeMappingsProvider(args[2]);
 provider.Initialize();
 provider.SubmitKey(new FGuid(), new FAesKey(new byte[32]));
 provider.PostMount();
 
-var mode = args.Length > 0 ? args[0] : "list";
+var mode = args[0];
+var extra = args.Length > 4 ? args[4] : null;
 if (mode == "list")
 {
-    var filter = args.Length > 1 ? args[1] : "Adornment";
+    var filter = extra ?? "Adornment";
     foreach (var f in provider.Files.Keys.Where(k => k.Contains(filter, StringComparison.OrdinalIgnoreCase)).Order())
         Console.WriteLine(f);
 }
 else if (mode == "json")
 {
-    var exports = provider.LoadPackage(args[1]).GetExports();
+    var exports = provider.LoadPackage(extra!).GetExports();
     Console.WriteLine(JsonConvert.SerializeObject(exports, Formatting.Indented));
 }
 else if (mode == "dump")
 {
     // part data assets -> parts.json, every static mesh they use -> meshes/<name>.obj (raw UE units and axes)
-    var outDir = args.Length > 1 ? args[1] : "cache";
+    var outDir = workDir;
     Directory.CreateDirectory(Path.Combine(outDir, "meshes"));
     var parts = new Dictionary<string, object>();
     var meshPaths = new HashSet<string>();
     var assets = provider.Files.Keys.Where(k => k.Contains("/OreAndGem/Adornment/") && k.EndsWith(".uasset")).Order().ToList();
+    Console.WriteLine($"reading {assets.Count} assets");
     foreach (var path in assets)
     {
         try
@@ -80,8 +87,10 @@ else if (mode == "dump")
                 for (int i = sec.FirstIndex; i < sec.FirstIndex + sec.NumTriangles * 3; i += 3)
                     w.WriteLine($"f {ib[i] + 1} {ib[i + 1] + 1} {ib[i + 2] + 1}");
             ok++;
+            if (ok % 25 == 0) Console.WriteLine($"meshes {ok}/{meshPaths.Count}");
         }
         catch (Exception ex) { Console.Error.WriteLine($"fail {path}: {ex.Message}"); }
     }
     Console.WriteLine($"{parts.Count} part assets, {ok}/{meshPaths.Count} meshes exported to {outDir}");
 }
+return 0;

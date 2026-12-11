@@ -7,9 +7,8 @@ from pathlib import Path
 import numpy as np
 import trimesh
 
-from . import gcmdesign
+from . import gamedata, gcmdesign
 
-CACHE = Path(__file__).resolve().parent.parent / "cache"
 NO_GUID = "0" * 32
 
 METAL_RGB = {
@@ -17,7 +16,11 @@ METAL_RGB = {
     "Platinum": (229, 228, 226), "Iron": (120, 120, 125), "Bronze": (176, 141, 87),
 }
 GEM_RGB = {"Sapphire": (40, 80, 200), "Ruby": (200, 20, 50), "Emerald": (20, 160, 80), "Diamond": (230, 240, 255)}
-RING_SIZES_MM = {f"US {s}": round(11.63 + 0.8128 * s, 2) for s in [x / 2 for x in range(6, 27)]}
+# inner diameter in mm. US: 11.63 + 0.8128 * size. Metric (ISO 8653 / EU): size is the inner circumference.
+US_SIZES = {f"US {s:g}": round(11.63 + 0.8128 * s, 2) for s in [x / 4 for x in range(12, 61)]}
+METRIC_SIZES = {f"EU {c}": round(c / np.pi, 2) for c in range(40, 77)}
+RING_SIZES_MM = {**US_SIZES, **METRIC_SIZES}
+DEFAULT_RING_UNITS = 22.075  # Sapphire's band; used for pieces that have no ring band
 
 
 @dataclass
@@ -30,6 +33,15 @@ class Part:
 
 def short(path: str) -> str:
     return path.rsplit(".", 1)[-1] if path else ""
+
+
+def _split(t):
+    """FTransform -> (rotation+translation matrix, scale matrix)."""
+    sc = t.get("Scale3D") or (1, 1, 1)
+    if isinstance(sc, dict):
+        sc = [sc.get(k, 1) for k in "XYZ"]
+    rt = _ue_xform({**t, "Scale3D": (1, 1, 1)})
+    return rt, np.diag([*sc, 1.0])
 
 
 def _ue_xform(t) -> np.ndarray:
@@ -57,8 +69,8 @@ def _ue_xform(t) -> np.ndarray:
 
 
 class Library:
-    def __init__(self, cache=CACHE):
-        self.cache = Path(cache)
+    def __init__(self, cache=None):
+        self.cache = Path(cache) if cache else gamedata.data_dir()
         self.assets = json.loads((self.cache / "parts.json").read_text(encoding="utf-8"))
         self._meshes = {}
 
@@ -105,7 +117,8 @@ def build(design_path, lib: Library):
     mirror = np.diag([1.0, -1.0, 1.0, 1.0])
     for i, c in enumerate(actor["CompInfos"]):
         comp = short(c["DA_Comp"])
-        rel = _ue_xform(c["RelTransform"])
+        # the part's scale works along the mesh's own axes, under the data asset's extra rotation
+        rel, scale = _split(c["RelTransform"])
         if c.get("Mirrored"):
             rel = rel @ mirror
         metal = short(c.get("CompMaterial") or "").replace("JewelryMaterial_", "") or "Metal"
@@ -118,15 +131,16 @@ def build(design_path, lib: Library):
             gem = trimesh.Trimesh(np.array(md["Vertices"]), np.array(md["Triangles"]).reshape(-1, 3))
             gem.merge_vertices()
             mineral = md.get("MineralRowName") or "Gem"
-            parts.append(Part(f"{i:02d}_Gem_{mineral}", mineral, GEM_RGB.get(mineral, (120, 180, 230)), _place(gem, rel)))
+            parts.append(Part(f"{i:02d}_Gem_{mineral}", mineral, GEM_RGB.get(mineral, (120, 180, 230)), _place(gem, rel @ scale)))
             continue
         mesh_name, extra = lib.resolve(comp, short(c.get("CompVariant") or ""))
         if not mesh_name or not (lib.cache / "meshes" / f"{mesh_name}.obj").exists():
             missing.append(comp)
             continue
         label = mesh_name.removeprefix("SM_")
-        parts.append(Part(f"{i:02d}_{label}", metal, METAL_RGB.get(metal, (180, 180, 180)), _place(lib.mesh(mesh_name), rel @ extra)))
-    info = {"type": str(actor.get("JewelryType", "")).split("::")[-1], "missing": missing}
+        parts.append(Part(f"{i:02d}_{label}", metal, METAL_RGB.get(metal, (180, 180, 180)), _place(lib.mesh(mesh_name), rel @ extra @ scale)))
+    info = {"type": str(actor.get("JewelryType", "")).split("::")[-1], "missing": missing,
+            "name": (pkg.get("Metadata") or {}).get("DisplayName") or Path(design_path).stem}
     return parts, info
 
 

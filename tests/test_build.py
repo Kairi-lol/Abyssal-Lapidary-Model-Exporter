@@ -49,11 +49,11 @@ SAPPHIRE = Path(r"C:\Program Files (x86)\Steam\steamapps\workshop\content\379779
 
 def test_ring_scale_matches_ring_size(tmp_path):
     import pytest
-    if not SAPPHIRE.exists() or not (build.CACHE / "parts.json").exists():
+    if not SAPPHIRE.exists() or not (build.gamedata.data_dir() / "parts.json").exists():
         pytest.skip("needs the workshop design and the part cache")
     parts, info = build.build(SAPPHIRE, build.Library())
     assert not info["missing"]
-    scale = build.RING_SIZES_MM["US 7.0"] / build.ring_inner_diameter(parts)
+    scale = build.RING_SIZES_MM["US 7"] / build.ring_inner_diameter(parts)
     out = tmp_path / "s.3mf"
     build.write_3mf(parts, out, scale)
     ns = "{http://schemas.microsoft.com/3dmanufacturing/core/2015/02}"
@@ -64,3 +64,13 @@ def test_ring_scale_matches_ring_size(tmp_path):
     assert abs(2 * r.min() - 17.32) < 0.05
     metrics = dict(gcmdesign.load(SAPPHIRE)["Package"]["JewelryActorInfo"]["Metrics"])
     assert abs(metrics["E_JewelryMetric::NewEnumerator1"] - 2.8) < 1e-9
+
+
+def test_ring_sizes():
+    assert build.RING_SIZES_MM["US 7"] == 17.32
+    assert abs(build.RING_SIZES_MM["EU 54"] - 17.19) < 0.01
+
+
+def test_design_name():
+    if SAPPHIRE.exists():
+        assert gcmdesign.name_of(SAPPHIRE) == "蓝宝石"

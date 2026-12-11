@@ -1,137 +1,358 @@
-"""Pick a .gcmdesign, preview it, export 3MF."""
-import os
+"""Abyssal Lapidary Model Exporter: pick a design, check it in 3D, export a 3MF."""
+import math
 import sys
 import tempfile
+import threading
+import traceback
 from pathlib import Path
 
 import numpy as np
 from PySide6.Qt3DCore import Qt3DCore
 from PySide6.Qt3DExtras import Qt3DExtras
 from PySide6.Qt3DRender import Qt3DRender
-from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QColor, QVector3D
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QHBoxLayout, QLabel,
-                               QListWidget, QListWidgetItem, QMessageBox, QPushButton, QVBoxLayout, QWidget)
+from PySide6.QtCore import QEvent, QObject, Qt, QUrl, Signal
+from PySide6.QtGui import QColor, QFont, QVector3D
+from PySide6.QtWidgets import (QApplication, QComboBox, QDoubleSpinBox, QFileDialog, QGridLayout, QGroupBox,
+                               QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit,
+                               QPushButton, QSplitter, QVBoxLayout, QWidget)
 
-from . import build
+from . import build, gamedata, gcmdesign
 
-DESIGN_DIRS = [
-    Path(os.environ.get("LOCALAPPDATA", "")) / "GCMC/Saved/JewelryDesigns",
-    Path(r"C:\Program Files (x86)\Steam\steamapps\workshop\content\3797790"),
-]
+APP_NAME = "Abyssal Lapidary Model Exporter"
+THIN_MM = 0.3
+
+
+class OrbitControl(QObject):
+    """Left drag turns, right or middle drag moves, wheel zooms."""
+
+    def __init__(self, window, camera):
+        super().__init__()
+        self.cam = camera
+        self.center = np.zeros(3)
+        self.dist = 50.0
+        self.yaw, self.pitch = -45.0, 25.0
+        self.last = None
+        self.button = None
+        window.installEventFilter(self)
+
+    def frame(self, lo, hi, yaw=-45.0, pitch=25.0):
+        self.center = (np.asarray(lo) + np.asarray(hi)) / 2
+        self.dist = float(np.linalg.norm(np.asarray(hi) - np.asarray(lo))) * 1.3 + 1e-3
+        self.yaw, self.pitch = yaw, pitch
+        self.apply()
+
+    def apply(self):
+        y, p = math.radians(self.yaw), math.radians(self.pitch)
+        eye = self.center + self.dist * np.array([math.cos(p) * math.cos(y), math.cos(p) * math.sin(y), math.sin(p)])
+        self.cam.setViewCenter(QVector3D(*self.center))
+        self.cam.setPosition(QVector3D(*eye))
+        self.cam.setUpVector(QVector3D(0, 0, 1))
+        self.cam.lens().setPerspectiveProjection(35, self.cam.lens().aspectRatio(), self.dist / 100, self.dist * 20)
+
+    def eventFilter(self, obj, ev):
+        t = ev.type()
+        if t == QEvent.Type.MouseButtonPress:
+            self.last, self.button = ev.position(), ev.button()
+            return True
+        if t == QEvent.Type.MouseButtonRelease:
+            self.last = None
+            return True
+        if t == QEvent.Type.MouseMove and self.last is not None:
+            d = ev.position() - self.last
+            self.last = ev.position()
+            if self.button == Qt.MouseButton.LeftButton:
+                self.yaw -= d.x() * 0.4
+                self.pitch = max(-89.0, min(89.0, self.pitch + d.y() * 0.4))
+            else:
+                y, p = math.radians(self.yaw), math.radians(self.pitch)
+                right = np.array([-math.sin(y), math.cos(y), 0.0])
+                up = np.array([-math.sin(p) * math.cos(y), -math.sin(p) * math.sin(y), math.cos(p)])
+                k = self.dist * 0.0015
+                self.center += (-d.x() * right + d.y() * up) * k
+            self.apply()
+            return True
+        if t == QEvent.Type.Wheel:
+            self.dist *= 0.88 ** (ev.angleDelta().y() / 120)
+            self.apply()
+            return True
+        if t == QEvent.Type.MouseButtonDblClick:
+            return True
+        return False
 
 
 class Viewer:
     def __init__(self):
         self.view = Qt3DExtras.Qt3DWindow()
-        self.view.defaultFrameGraph().setClearColor(QColor(40, 40, 46))
+        self.view.defaultFrameGraph().setClearColor(QColor(34, 34, 40))
         self.root = Qt3DCore.QEntity()
         self.view.setRootEntity(self.root)
         cam = self.view.camera()
-        cam.lens().setPerspectiveProjection(35, 1.5, 0.1, 10000)
-        cam.setUpVector(QVector3D(0, 0, 1))
-        self.orbit = Qt3DExtras.QOrbitCameraController(self.root)
-        self.orbit.setCamera(cam)
-        self.orbit.setLinearSpeed(200)
-        self.orbit.setLookSpeed(180)
-        self.light = Qt3DCore.QEntity(cam)  # light rides with the camera
-        pl = Qt3DRender.QPointLight(self.light)
-        pl.setIntensity(1.2)
-        self.light.addComponent(pl)
+        self.control = OrbitControl(self.view, cam)
+        light = Qt3DCore.QEntity(cam)  # rides with the camera
+        pl = Qt3DRender.QPointLight(light)
+        pl.setIntensity(1.1)
+        light.addComponent(pl)
         self.entities = []
-        self.tmp = tempfile.TemporaryDirectory(prefix="lapidary_")
+        self.bounds = (np.zeros(3), np.ones(3))
+        self.tmp = tempfile.TemporaryDirectory(prefix="alme_")
 
     def widget(self):
         return QWidget.createWindowContainer(self.view)
 
-    def show(self, parts, scale):
+    def show(self, parts):
         for e in self.entities:
             e.setParent(None)
         self.entities = []
         for i, p in enumerate(parts):
-            m = p.mesh.copy()
-            m.vertices *= scale
-            f = Path(self.tmp.name) / f"{i}.obj"
-            f.write_text(m.export(file_type="obj", include_normals=True, include_texture=False))
+            f = Path(self.tmp.name) / f"{id(p)}.obj"
+            f.write_text(p.mesh.export(file_type="obj", include_normals=True, include_texture=False))
             ent = Qt3DCore.QEntity(self.root)
             mesh = Qt3DRender.QMesh(ent)
             mesh.setSource(QUrl.fromLocalFile(str(f)))
             mat = Qt3DExtras.QPhongMaterial(ent)
             mat.setDiffuse(QColor(*p.rgb))
-            mat.setAmbient(QColor(*p.rgb).darker(250))
-            mat.setShininess(60)
+            mat.setAmbient(QColor(*p.rgb).darker(300))
+            mat.setSpecular(QColor(90, 90, 90))
+            mat.setShininess(40)
             ent.addComponent(mesh)
             ent.addComponent(mat)
             self.entities.append(ent)
         if parts:
-            v = np.vstack([p.mesh.vertices for p in parts]) * scale
-            c = (v.min(0) + v.max(0)) / 2
-            r = float(np.ptp(v, 0).max())
-            cam = self.view.camera()
-            cam.setViewCenter(QVector3D(*c))
-            cam.setPosition(QVector3D(c[0] + r * 1.6, c[1] - r * 1.6, c[2] + r * 1.0))
+            v = np.vstack([p.mesh.vertices for p in parts])
+            self.bounds = (v.min(0), v.max(0))
+            self.view_preset("reset")
+
+    def view_preset(self, name):
+        yaw, pitch = {"reset": (-45, 25), "top": (-90, 89), "front": (0, 0), "side": (-90, 0)}[name]
+        self.control.frame(*self.bounds, yaw=yaw, pitch=pitch)
 
     def set_visible(self, i, on):
         self.entities[i].setEnabled(on)
 
 
+class Worker(QObject):
+    """Runs slow game steps off the UI thread."""
+    message = Signal(str)
+    done = Signal(bool)
+
+    def run(self, fn):
+        def go():
+            try:
+                fn(self.message.emit)
+                self.done.emit(True)
+            except Exception as e:
+                self.message.emit(f"Error: {e}")
+                traceback.print_exc()
+                self.done.emit(False)
+        threading.Thread(target=go, daemon=True).start()
+
+
 class Main(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Lapidary export")
-        self.resize(1300, 800)
-        self.lib = build.Library()
+        self.setWindowTitle(APP_NAME)
+        self.resize(1400, 860)
+        self.game = gamedata.find_game()
+        self.lib = None
         self.parts, self.info, self.path = [], {}, None
+        self.worker = Worker()
+        self.worker.message.connect(self.log)
+        self.worker.done.connect(self.job_done)
 
         self.viewer = Viewer()
         side = QVBoxLayout()
-        open_btn = QPushButton("Open design...")
-        open_btn.clicked.connect(self.pick)
-        self.title = QLabel("No design loaded")
-        self.title.setWordWrap(True)
+
+        # game data
+        gbox = QGroupBox("1. Game parts")
+        g = QGridLayout(gbox)
+        self.game_status = QLabel()
+        self.game_status.setWordWrap(True)
+        self.get_btn = QPushButton("Get parts from game")
+        self.get_btn.setToolTip("Adds the helper mod, starts the game, waits for the main menu, closes it, "
+                                "removes the mod and reads the parts. Takes a few minutes.")
+        self.get_btn.clicked.connect(self.get_parts)
+        self.add_btn = QPushButton("Add mod")
+        self.add_btn.clicked.connect(lambda: self.run_job(lambda log: gamedata.install_mod(self.game, log)))
+        self.remove_btn = QPushButton("Remove mod")
+        self.remove_btn.clicked.connect(lambda: self.run_job(lambda log: gamedata.remove_mod(self.game, log)))
+        g.addWidget(self.game_status, 0, 0, 1, 2)
+        g.addWidget(self.get_btn, 1, 0, 1, 2)
+        g.addWidget(self.add_btn, 2, 0)
+        g.addWidget(self.remove_btn, 2, 1)
+        side.addWidget(gbox)
+
+        # designs
+        dbox = QGroupBox("2. Design")
+        d = QVBoxLayout(dbox)
+        self.designs = QListWidget()
+        self.designs.itemClicked.connect(lambda it: self.load(it.data(Qt.ItemDataRole.UserRole)))
+        row = QHBoxLayout()
+        refresh = QPushButton("Refresh")
+        refresh.clicked.connect(self.fill_designs)
+        browse = QPushButton("Open file...")
+        browse.clicked.connect(self.pick)
+        row.addWidget(refresh)
+        row.addWidget(browse)
+        d.addWidget(self.designs)
+        d.addLayout(row)
+        side.addWidget(dbox, 1)
+
+        # size
+        sbox = QGroupBox("3. Size")
+        s = QGridLayout(sbox)
+        self.system = QComboBox()
+        self.system.addItems(["US", "Metric (EU)"])
+        self.system.currentIndexChanged.connect(self.fill_sizes)
         self.size_box = QComboBox()
-        self.size_box.addItems(list(build.RING_SIZES_MM))
-        self.size_box.setCurrentText("US 7.0")
         self.size_box.currentTextChanged.connect(self.rescale)
+        self.size_note = QLabel()
         self.scale_box = QDoubleSpinBox()
         self.scale_box.setDecimals(4)
         self.scale_box.setRange(0.01, 100)
         self.scale_box.setSuffix(" mm per game unit")
         self.scale_box.valueChanged.connect(self.refresh_dims)
-        self.dims = QLabel("")
+        self.dims = QLabel()
+        self.dims.setFont(QFont(self.font().family(), self.font().pointSize() + 1, QFont.Weight.Bold))
+        s.addWidget(QLabel("Ring size"), 0, 0)
+        s.addWidget(self.system, 0, 1)
+        s.addWidget(self.size_box, 0, 2)
+        s.addWidget(self.size_note, 1, 0, 1, 3)
+        s.addWidget(QLabel("Scale"), 2, 0)
+        s.addWidget(self.scale_box, 2, 1, 1, 2)
+        s.addWidget(self.dims, 3, 0, 1, 3)
+        side.addWidget(sbox)
+
+        # parts
+        pbox = QGroupBox("4. Parts to export")
+        pl = QVBoxLayout(pbox)
         self.list = QListWidget()
         self.list.itemChanged.connect(self.toggle)
-        all_btn = QCheckBox("All parts")
-        all_btn.setChecked(True)
-        all_btn.toggled.connect(self.toggle_all)
-        export_btn = QPushButton("Export 3MF...")
-        export_btn.clicked.connect(self.export)
-        for w in (open_btn, self.title, QLabel("Ring size (inner diameter)"), self.size_box, QLabel("Scale"),
-                  self.scale_box, self.dims, all_btn, self.list, export_btn):
-            side.addWidget(w)
-        lay = QHBoxLayout(self)
+        prow = QHBoxLayout()
+        for label, fn in (("All", lambda: self.check_all(True)), ("None", lambda: self.check_all(False)),
+                          (f"Untick thinner than {THIN_MM} mm", self.untick_thin)):
+            b = QPushButton(label)
+            b.clicked.connect(fn)
+            prow.addWidget(b)
+        pl.addWidget(self.list)
+        pl.addLayout(prow)
+        side.addWidget(pbox, 1)
+
+        self.export_btn = QPushButton("Export 3MF...")
+        self.export_btn.setMinimumHeight(40)
+        self.export_btn.clicked.connect(self.export)
+        side.addWidget(self.export_btn)
+
         panel = QWidget()
         panel.setLayout(side)
-        panel.setFixedWidth(330)
-        lay.addWidget(panel)
-        lay.addWidget(self.viewer.widget(), 1)
+        panel.setMinimumWidth(380)
+
+        right = QVBoxLayout()
+        vrow = QHBoxLayout()
+        for label, key in (("Reset view", "reset"), ("Top", "top"), ("Front", "front"), ("Side", "side")):
+            b = QPushButton(label)
+            b.clicked.connect(lambda _=False, k=key: self.viewer.view_preset(k))
+            vrow.addWidget(b)
+        vrow.addStretch(1)
+        vrow.addWidget(QLabel("Left drag: turn   Right drag: move   Wheel: zoom"))
+        right.addLayout(vrow)
+        right.addWidget(self.viewer.widget(), 1)
+        self.logbox = QPlainTextEdit()
+        self.logbox.setReadOnly(True)
+        self.logbox.setMaximumHeight(110)
+        right.addWidget(self.logbox)
+        rw = QWidget()
+        rw.setLayout(right)
+
+        split = QSplitter()
+        split.addWidget(panel)
+        split.addWidget(rw)
+        split.setStretchFactor(1, 1)
+        QVBoxLayout(self).addWidget(split)
+
+        self.fill_sizes()
+        self.update_game_status()
+        self.fill_designs()
+
+    # game parts
+    def update_game_status(self):
+        busy = getattr(self, "_busy", False)
+        if not self.game:
+            self.game_status.setText("Abyssal Lapidary not found in your Steam libraries.")
+        else:
+            ready = gamedata.have_parts()
+            mod = gamedata.mod_installed(self.game)
+            self.game_status.setText(("Parts ready." if ready else "Parts not read yet. Click the button below once.")
+                                     + ("\nThe helper mod is in the game right now." if mod else ""))
+        for b in (self.get_btn, self.add_btn, self.remove_btn):
+            b.setEnabled(bool(self.game) and not busy)
+        self.export_btn.setEnabled(bool(self.parts) and not busy)
+
+    def run_job(self, fn):
+        self._busy = True
+        self.update_game_status()
+        self.worker.run(fn)
+
+    def job_done(self, ok):
+        self._busy = False
+        self.lib = None
+        self.update_game_status()
+        if ok and self.path and gamedata.have_parts():
+            self.load(self.path)
+
+    def get_parts(self):
+        game = self.game
+
+        def job(log):
+            gamedata.install_mod(game, log)
+            try:
+                gamedata.make_map(game, log)
+            finally:
+                gamedata.remove_mod(game, log)
+            gamedata.extract(game, log)
+            log("Done. Pick a design.")
+        self.run_job(job)
+
+    def log(self, text):
+        self.logbox.appendPlainText(text)
+
+    # designs
+    def fill_designs(self):
+        self.designs.clear()
+        groups = [("Yours", gamedata.designs_dir()), ("Workshop", gamedata.workshop_dir())]
+        for label, folder in groups:
+            if not folder or not folder.exists():
+                continue
+            for f in sorted(folder.rglob("*.gcmdesign"), key=lambda p: p.stat().st_mtime, reverse=True):
+                name = gcmdesign.name_of(f) or f.stem
+                it = QListWidgetItem(f"{name}    ({label})")
+                it.setData(Qt.ItemDataRole.UserRole, str(f))
+                it.setToolTip(str(f))
+                self.designs.addItem(it)
+        if not self.designs.count():
+            self.designs.addItem("No designs found. Save one in the game or subscribe on the Workshop.")
 
     def pick(self):
-        start = next((str(d) for d in DESIGN_DIRS if d.exists() and any(d.rglob("*.gcmdesign"))), str(DESIGN_DIRS[0]))
+        start = str(gamedata.designs_dir())
         f, _ = QFileDialog.getOpenFileName(self, "Open design", start, "Jewelry design (*.gcmdesign)")
         if f:
             self.load(f)
 
     def load(self, path):
+        if not path:
+            return
+        if not gamedata.have_parts():
+            QMessageBox.information(self, APP_NAME, "Read the parts from the game first (step 1).")
+            return
         try:
+            self.lib = self.lib or build.Library()
             self.parts, self.info = build.build(path, self.lib)
         except Exception as e:
-            QMessageBox.critical(self, "Can't read design", f"{path}\n\n{e}")
+            QMessageBox.critical(self, APP_NAME, f"Couldn't read this design.\n\n{e}")
             return
         self.path = Path(path)
-        miss = self.info["missing"]
-        self.title.setText(f"{self.path.parent.name}/{self.path.name}\n{self.info['type']}, {len(self.parts)} parts"
-                           + (f"\nMissing meshes: {', '.join(sorted(set(miss)))}" if miss else ""))
+        miss = sorted(set(self.info["missing"]))
+        self.log(f"Loaded {self.info['name']}: {self.info['type'].lower()}, {len(self.parts)} parts"
+                 + (f". Missing: {', '.join(miss)} (try Get parts from game again)" if miss else ""))
         self.list.blockSignals(True)
         self.list.clear()
         for p in self.parts:
@@ -140,55 +361,83 @@ class Main(QWidget):
             it.setCheckState(Qt.CheckState.Checked)
             self.list.addItem(it)
         self.list.blockSignals(False)
-        self.size_box.setEnabled(build.ring_inner_diameter(self.parts) is not None)
+        self.viewer.show(self.parts)
+        self.rescale()
+        self.update_game_status()
+
+    # size
+    def fill_sizes(self):
+        sizes = build.US_SIZES if self.system.currentIndex() == 0 else build.METRIC_SIZES
+        keep = self.size_box.currentText()
+        self.size_box.blockSignals(True)
+        self.size_box.clear()
+        self.size_box.addItems([k.split(" ", 1)[1] for k in sizes])
+        default = "7" if self.system.currentIndex() == 0 else "54"
+        self.size_box.setCurrentText(keep if keep and keep in [k.split(" ", 1)[1] for k in sizes] else default)
+        self.size_box.blockSignals(False)
         self.rescale()
 
+    def size_mm(self):
+        prefix = "US " if self.system.currentIndex() == 0 else "EU "
+        return build.RING_SIZES_MM.get(prefix + self.size_box.currentText(), 17.32)
+
     def rescale(self, *_):
-        d = build.ring_inner_diameter(self.parts) if self.parts else None
-        # shortcut: non-ring pieces reuse the ring scale for the chosen size; adjust the scale box by hand for those
-        ref = d or 22.075
+        d = self.size_mm()
+        self.size_note.setText(f"{d:.2f} mm across inside, {d * math.pi:.1f} mm around")
+        ring = build.ring_inner_diameter(self.parts) if self.parts else None
         self.scale_box.blockSignals(True)
-        self.scale_box.setValue(build.RING_SIZES_MM[self.size_box.currentText()] / ref)
+        self.scale_box.setValue(d / (ring or build.DEFAULT_RING_UNITS))
         self.scale_box.blockSignals(False)
         self.refresh_dims()
 
     def refresh_dims(self, *_):
-        if not self.parts:
+        chosen = self.chosen()
+        if not chosen:
+            self.dims.setText("")
             return
-        s = self.scale_box.value()
-        v = np.vstack([p.mesh.vertices for p in self.chosen()] or [np.zeros((1, 3))]) * s
+        v = np.vstack([p.mesh.vertices for p in chosen]) * self.scale_box.value()
         x, y, z = np.ptp(v, 0)
-        self.dims.setText(f"Size: {x:.1f} x {y:.1f} x {z:.1f} mm")
-        self.viewer.show(self.parts, s)
-        for i in range(self.list.count()):
-            self.viewer.set_visible(i, self.list.item(i).checkState() == Qt.CheckState.Checked)
+        self.dims.setText(f"Piece size: {x:.1f} x {y:.1f} x {z:.1f} mm")
 
+    # parts
     def chosen(self):
         return [p for i, p in enumerate(self.parts) if self.list.item(i).checkState() == Qt.CheckState.Checked]
 
     def toggle(self, item):
         self.viewer.set_visible(self.list.row(item), item.checkState() == Qt.CheckState.Checked)
+        self.refresh_dims()
 
-    def toggle_all(self, on):
+    def check_all(self, on):
         for i in range(self.list.count()):
             self.list.item(i).setCheckState(Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
+
+    def untick_thin(self):
+        s = self.scale_box.value()
+        n = 0
+        for i, p in enumerate(self.parts):
+            if float(np.ptp(p.mesh.vertices, 0).min()) * s < THIN_MM:
+                self.list.item(i).setCheckState(Qt.CheckState.Unchecked)
+                n += 1
+        self.log(f"Unticked {n} parts thinner than {THIN_MM} mm.")
 
     def export(self):
         parts = self.chosen()
         if not parts:
             return
-        stem = self.path.stem if self.path else "design"
-        default = str(Path.home() / "Documents" / f"{stem}.3mf")
+        size = f"{'US' if self.system.currentIndex() == 0 else 'EU'}{self.size_box.currentText()}"
+        default = str(Path.home() / "Documents" / f"{self.info.get('name') or self.path.stem}_{size}.3mf")
         f, _ = QFileDialog.getSaveFileName(self, "Export 3MF", default, "3MF (*.3mf)")
         if f:
             build.write_3mf(parts, f, self.scale_box.value())
-            QMessageBox.information(self, "Exported", f"{len(parts)} parts written to\n{f}")
+            self.log(f"Saved {len(parts)} parts to {f}")
 
 
 def main():
     app = QApplication(sys.argv)
+    app.setApplicationName(APP_NAME)
     w = Main()
     w.show()
-    if len(sys.argv) > 1:
-        w.load(sys.argv[1])
+    args = [a for a in sys.argv[1:] if a.endswith(".gcmdesign")]
+    if args:
+        w.load(args[0])
     sys.exit(app.exec())

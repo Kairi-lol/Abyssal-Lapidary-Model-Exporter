@@ -4,3 +4,7 @@ extractor/obj/
 __pycache__/
 .pytest_cache/
 *.3mf
+dist-extractor/
+build/
+dist/
+*.spec

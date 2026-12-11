@@ -105,6 +105,8 @@ def read_value(r, ty, size=None, in_container=False):
         return r.u("<d")
     if t == "BoolProperty":
         return bool(r.u("<B"))
+    if t == "TextProperty":
+        return read_text(r)
     if t in ("StrProperty", "NameProperty", "ObjectProperty", "SoftObjectProperty", "EnumProperty"):
         if t == "SoftObjectProperty":
             v = r.fstr()
@@ -136,6 +138,27 @@ def read_value(r, ty, size=None, in_container=False):
     if size is not None:
         return {"_raw": t, "bytes": r.take(size)}
     raise ValueError(f"can't read {t} inside a container")
+
+
+def read_text(r: Reader):
+    """FText: only the plain kinds designs use; anything else comes back as None."""
+    r.u("<I")  # flags
+    kind = r.u("<b")
+    if kind == -1:
+        return r.fstr() if r.u("<I") else ""
+    if kind == 0:
+        r.fstr()
+        r.fstr()
+        return r.fstr()
+    return None
+
+
+def name_of(path) -> str:
+    try:
+        meta = load(path)["Package"].get("Metadata") or {}
+        return meta.get("DisplayName") or ""
+    except Exception:
+        return ""
 
 
 def load(path) -> dict:
