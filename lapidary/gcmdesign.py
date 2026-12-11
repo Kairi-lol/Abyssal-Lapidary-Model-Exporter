@@ -1,11 +1,9 @@
-"""Reader for Abyssal Lapidary .gcmdesign files (zlib-wrapped UE 5.7 GVAS save)."""
 import re
 import struct
 import zlib
 
 MAGIC = b"GCMJDSN\0"
 
-# native structs serialized as raw bytes (UE5 large world coordinates: doubles)
 NATIVE = {
     "Vector": ("<3d", 24), "Rotator": ("<3d", 24), "Quat": ("<4d", 32),
     "Vector2D": ("<2d", 16), "LinearColor": ("<4f", 16), "IntPoint": ("<2i", 8),
@@ -79,7 +77,7 @@ def read_props(r: Reader) -> dict:
                 val = read_value(r, ty, size)
             except Exception:
                 val = None
-            r.p = start + size  # trust the tag size
+            r.p = start + size
         out[re.sub(r"_\d+_[0-9A-F]{32}$", "", name)] = val
 
 
@@ -114,7 +112,7 @@ def read_value(r, ty, size=None, in_container=False):
             return v
         return r.fstr()
     if t == "ByteProperty":
-        if len(ty) > 1 and ty[1][0] != "None":  # enum-typed bytes are stored by name
+        if len(ty) > 1 and ty[1][0] != "None":
             return r.fstr()
         return r.u("<B")
     if t == "ArrayProperty":
@@ -141,8 +139,7 @@ def read_value(r, ty, size=None, in_container=False):
 
 
 def read_text(r: Reader):
-    """FText: only the plain kinds designs use; anything else comes back as None."""
-    r.u("<I")  # flags
+    r.u("<I")
     kind = r.u("<b")
     if kind == -1:
         return r.fstr() if r.u("<I") else ""
@@ -167,12 +164,12 @@ def load(path) -> dict:
     if r.take(4) != b"GVAS":
         raise ValueError("inner data is not a GVAS save")
     save_ver, pkg_ue4, pkg_ue5 = r.u("<iii")
-    r.u("<HHHI")  # engine version major/minor/patch, changelist
-    r.fstr()  # branch
-    r.u("<i")  # custom version format
+    r.u("<HHHI")
+    r.fstr()
+    r.u("<i")
     for _ in range(r.u("<i")):
         r.take(20)
-    r.fstr()  # save class path
+    r.fstr()
     if save_ver >= 3:
         r.u("<B")
     return read_props(r)

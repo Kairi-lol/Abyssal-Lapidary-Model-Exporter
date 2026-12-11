@@ -1,4 +1,3 @@
-"""Abyssal Lapidary Model Exporter: pick a design, check it in 3D, export a 3MF."""
 import math
 import sys
 import tempfile
@@ -23,7 +22,6 @@ THIN_MM = 0.3
 
 
 class OrbitControl(QObject):
-    """Left drag turns, right or middle drag moves, wheel zooms."""
 
     def __init__(self, window, camera):
         super().__init__()
@@ -88,7 +86,7 @@ class Viewer:
         self.view.setRootEntity(self.root)
         cam = self.view.camera()
         self.control = OrbitControl(self.view, cam)
-        light = Qt3DCore.QEntity(cam)  # rides with the camera
+        light = Qt3DCore.QEntity(cam)
         pl = Qt3DRender.QPointLight(light)
         pl.setIntensity(0.9)
         light.addComponent(pl)
@@ -143,7 +141,6 @@ class Viewer:
 
 
 class Worker(QObject):
-    """Runs slow game steps off the UI thread."""
     message = Signal(str)
     done = Signal(bool)
 
@@ -174,7 +171,6 @@ class Main(QWidget):
         self.viewer = Viewer()
         side = QVBoxLayout()
 
-        # game data
         gbox = QGroupBox("1. Game parts")
         g = QGridLayout(gbox)
         self.game_status = QLabel()
@@ -193,7 +189,6 @@ class Main(QWidget):
         g.addWidget(self.remove_btn, 2, 1)
         side.addWidget(gbox)
 
-        # designs
         dbox = QGroupBox("2. Design")
         d = QVBoxLayout(dbox)
         self.designs = QListWidget()
@@ -210,7 +205,6 @@ class Main(QWidget):
         d.addLayout(row)
         side.addWidget(dbox, 1)
 
-        # size
         sbox = QGroupBox("3. Size")
         s = QGridLayout(sbox)
         self.system = QComboBox()
@@ -235,7 +229,6 @@ class Main(QWidget):
         s.addWidget(self.dims, 3, 0, 1, 3)
         side.addWidget(sbox)
 
-        # parts
         pbox = QGroupBox("4. Parts to export")
         pl = QVBoxLayout(pbox)
         self.list = QListWidget()
@@ -290,7 +283,6 @@ class Main(QWidget):
         self.update_game_status()
         self.fill_designs()
 
-    # game parts
     def update_game_status(self):
         busy = getattr(self, "_busy", False)
         if not self.game:
@@ -332,7 +324,6 @@ class Main(QWidget):
     def log(self, text):
         self.logbox.appendPlainText(text)
 
-    # designs
     def fill_designs(self):
         self.designs.clear()
         groups = [("Yours", gamedata.designs_dir()), ("Workshop", gamedata.workshop_dir())]
@@ -382,7 +373,6 @@ class Main(QWidget):
         self.rescale()
         self.update_game_status()
 
-    # size
     def fill_sizes(self):
         sizes = build.US_SIZES if self.system.currentIndex() == 0 else build.METRIC_SIZES
         keep = self.size_box.currentText()
@@ -416,7 +406,6 @@ class Main(QWidget):
         x, y, z = np.ptp(v, 0)
         self.dims.setText(f"Piece size: {x:.1f} x {y:.1f} x {z:.1f} mm")
 
-    # parts
     def chosen(self):
         return [p for i, p in enumerate(self.parts) if self.list.item(i).checkState() == Qt.CheckState.Checked]
 

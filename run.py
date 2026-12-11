@@ -1,7 +1,6 @@
 import sys
 
 if "--selftest" in sys.argv:
-    # builds a design and writes a 3MF without opening the window: run.py --selftest <design> <out.3mf>
     from lapidary import build
     design, out = sys.argv[2], sys.argv[3]
     parts, info = build.build(design, build.Library())

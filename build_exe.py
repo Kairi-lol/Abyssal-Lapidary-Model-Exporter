@@ -1,4 +1,3 @@
-"""Builds the portable exe: python build_exe.py  ->  dist/AbyssalLapidaryModelExporter.exe"""
 import subprocess
 import sys
 from pathlib import Path
@@ -12,7 +11,6 @@ args = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--onefile", "--wind
         "--collect-submodules", "PySide6.Qt3DCore", "--collect-submodules", "PySide6.Qt3DRender",
         "--collect-submodules", "PySide6.Qt3DExtras",
         "--exclude-module", "matplotlib", "--exclude-module", "tkinter", "--exclude-module", "pytest"]
-# trimesh pulls these in as optional extras; the app doesn't use them
 for mod in ["cupy", "cupyx", "nvidia", "scipy", "sklearn", "skimage", "PIL", "jedi", "IPython", "pandas", "sympy",
             "networkx", "shapely", "rtree", "pyglet", "lxml", "numba", "torch", "cv2", "embreex", "manifold3d",
             "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.QtQuick", "PySide6.QtQml",

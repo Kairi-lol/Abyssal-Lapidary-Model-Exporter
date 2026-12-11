@@ -1,4 +1,3 @@
-"""Find the game, add/remove the map-dump mod, and pull the part meshes out of the game files."""
 import io
 import json
 import os
@@ -45,7 +44,6 @@ def data_dir() -> Path:
 
 
 def resource(name: str) -> Path:
-    """File shipped inside the exe (or from the repo when running from source)."""
     if getattr(sys, "frozen", False):
         return Path(getattr(sys, "_MEIPASS")) / name
     return app_dir() / ("dist-extractor" if name.endswith(".exe") else "assets") / name
@@ -66,7 +64,6 @@ def steam_dir() -> Path | None:
 
 
 def find_game() -> Path | None:
-    """Game install folder (the one holding GCMC.exe)."""
     steam = steam_dir()
     if not steam:
         return None
@@ -105,7 +102,6 @@ def have_parts() -> bool:
 
 
 def install_mod(game: Path, log=print):
-    """Puts UE4SS (downloaded from its GitHub releases) and a tiny map-dump script into the game."""
     b = bin_dir(game)
     ue = b / "ue4ss"
     if not (b / "dwmapi.dll").exists():
@@ -165,7 +161,6 @@ def close_game():
 
 
 def make_map(game: Path, log=print, timeout=600) -> Path:
-    """Starts the game through Steam, waits for the map file, copies it and closes the game."""
     ue = bin_dir(game) / "ue4ss"
     for old in ue.glob("*.usmap"):
         old.unlink()
@@ -175,7 +170,7 @@ def make_map(game: Path, log=print, timeout=600) -> Path:
     while time.time() < end:
         found = list(ue.glob("*.usmap"))
         if found:
-            time.sleep(3)  # let the write finish
+            time.sleep(3)
             dest = data_dir() / "Mappings.usmap"
             shutil.copyfile(found[0], dest)
             close_game()

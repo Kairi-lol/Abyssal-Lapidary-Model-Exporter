@@ -13,7 +13,6 @@ from lapidary import build, gcmdesign  # noqa: E402
 
 
 def test_xform_rotation_and_scale():
-    # 90 degrees around Z, scale 2 on X, moved up 5
     s = 2 ** -0.5
     m = build._ue_xform({"Rotation": (0, 0, s, s), "Translation": (0, 0, 5), "Scale3D": (2, 1, 1)})
     assert np.allclose(m @ [1, 0, 0, 1], [0, 2, 5, 1])
@@ -21,7 +20,7 @@ def test_xform_rotation_and_scale():
 
 def test_place_keeps_faces_outward_when_mirrored():
     box = trimesh.creation.box()
-    box.invert()  # UE winding: inward in right-handed terms
+    box.invert()
     for mirror in (np.eye(4), np.diag([1.0, -1, 1, 1])):
         assert build._place(box, mirror).volume > 0
 

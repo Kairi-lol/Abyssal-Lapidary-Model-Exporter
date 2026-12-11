@@ -1,4 +1,3 @@
-"""Turn a .gcmdesign into placed meshes and write them as a 3MF."""
 import json
 import zipfile
 from dataclasses import dataclass
@@ -16,11 +15,10 @@ METAL_RGB = {
     "Platinum": (229, 228, 226), "Iron": (120, 120, 125), "Bronze": (176, 141, 87),
 }
 GEM_RGB = {"Sapphire": (40, 80, 200), "Ruby": (200, 20, 50), "Emerald": (20, 160, 80), "Diamond": (230, 240, 255)}
-# inner diameter in mm. US: 11.63 + 0.8128 * size. Metric (ISO 8653 / EU): size is the inner circumference.
 US_SIZES = {f"US {s:g}": round(11.63 + 0.8128 * s, 2) for s in [x / 4 for x in range(12, 61)]}
 METRIC_SIZES = {f"EU {c}": round(c / np.pi, 2) for c in range(40, 77)}
 RING_SIZES_MM = {**US_SIZES, **METRIC_SIZES}
-DEFAULT_RING_UNITS = 22.075  # Sapphire's band; used for pieces that have no ring band
+DEFAULT_RING_UNITS = 22.075
 
 
 @dataclass
@@ -36,7 +34,6 @@ def short(path: str) -> str:
 
 
 def _split(t):
-    """FTransform -> (rotation+translation matrix, scale matrix)."""
     sc = t.get("Scale3D") or (1, 1, 1)
     if isinstance(sc, dict):
         sc = [sc.get(k, 1) for k in "XYZ"]
@@ -45,7 +42,6 @@ def _split(t):
 
 
 def friendly(comp: str, mesh: str) -> str:
-    """Readable part name, e.g. 'Ornament A 73', 'Setting Oval Bezel', 'Band'."""
     if "RingBase" in comp:
         return "Band"
     if comp.startswith("BasicShape_"):
@@ -56,7 +52,6 @@ def friendly(comp: str, mesh: str) -> str:
 
 
 def _ue_xform(t) -> np.ndarray:
-    """FTransform (dict from either the save or CUE4Parse json) -> 4x4 matrix, UE space."""
     def vec(v, n, default):
         if v is None:
             return default
@@ -96,11 +91,9 @@ class Library:
         return self._meshes[name]
 
     def resolve(self, comp: str, variant: str):
-        """Data asset + chosen variant -> (static mesh name, extra transform)."""
         p = self.props(comp)
         vprops = self.props(variant) if variant else {}
         if not vprops and not p.get("MeshOverride") and p.get("Variants"):
-            # shortcut: an unset variant is assumed to mean the first one listed; check in game if a setting looks wrong
             vprops = self.props(p["Variants"][0]["ObjectName"].split("'")[1])
         src = vprops if vprops.get("MeshOverride") else p
         ref = src.get("MeshOverride")
@@ -113,14 +106,13 @@ class Library:
 
 def _place(mesh: trimesh.Trimesh, m: np.ndarray) -> trimesh.Trimesh:
     out = mesh.copy()
-    out.apply_transform(m)  # trimesh already flips faces when m mirrors
-    # UE is left-handed: mirroring Y into right-handed space also turns UE's clockwise faces outward
+    out.apply_transform(m)
+    # UE is left-handed, so flipping Y also fixes the face winding
     out.vertices[:, 1] *= -1
     return out
 
 
 def build(design_path, lib: Library):
-    """Returns (parts, info). Parts are in raw game units, right-handed, Z up."""
     pkg = gcmdesign.load(design_path)["Package"]
     actor = pkg["JewelryActorInfo"]
     gems = {gid: payload for gid, payload in actor.get("GemPayloads", [])}
@@ -128,7 +120,6 @@ def build(design_path, lib: Library):
     mirror = np.diag([1.0, -1.0, 1.0, 1.0])
     for i, c in enumerate(actor["CompInfos"]):
         comp = short(c["DA_Comp"])
-        # the part's scale works along the mesh's own axes, under the data asset's extra rotation
         rel, scale = _split(c["RelTransform"])
         if c.get("Mirrored"):
             rel = rel @ mirror
@@ -156,7 +147,6 @@ def build(design_path, lib: Library):
 
 
 def ring_inner_diameter(parts) -> float | None:
-    """Inner diameter of the ring band in game units, measured around the band's axis."""
     bands = [p for p in parts if p.name.endswith(" Band")]
     if not bands:
         return None
@@ -169,7 +159,6 @@ def ring_inner_diameter(parts) -> float | None:
 
 
 def write_3mf(parts, path, scale_mm: float):
-    """One object per part, named, with its own color. Units in mm."""
     mats = []
     for p in parts:
         if p.material not in [m[0] for m in mats]:

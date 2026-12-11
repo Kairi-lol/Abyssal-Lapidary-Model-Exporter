@@ -6,8 +6,6 @@ using CUE4Parse.UE4.Versions;
 using CUE4Parse.UE4.Assets.Exports.StaticMesh;
 using Newtonsoft.Json;
 
-// usage: extractor <mode> <paks dir> <mappings.usmap> <work dir> [arg]
-//   dump: write parts.json and meshes/*.obj into <work dir>
 if (args.Length < 4) { Console.Error.WriteLine("usage: extractor dump|list|json <paks dir> <usmap> <work dir> [arg]"); return 2; }
 var gameDir = args[1];
 var workDir = args[3];
@@ -37,7 +35,6 @@ else if (mode == "json")
 }
 else if (mode == "dump")
 {
-    // part data assets -> parts.json, every static mesh they use -> meshes/<name>.obj (raw UE units and axes)
     var outDir = workDir;
     Directory.CreateDirectory(Path.Combine(outDir, "meshes"));
     var parts = new Dictionary<string, object>();
@@ -60,7 +57,6 @@ else if (mode == "dump")
     }
     File.WriteAllText(Path.Combine(outDir, "parts.json"), JsonConvert.SerializeObject(parts, Formatting.Indented));
 
-    // some parts point at meshes outside the Adornment folder (e.g. Maps/_GENERATED)
     var refs = System.Text.RegularExpressions.Regex.Matches(File.ReadAllText(Path.Combine(outDir, "parts.json")),
         "\"ObjectName\": \"StaticMesh'[^']+'\",\\s*\"ObjectPath\": \"/Game/([^\"]+)\\.\\d+\"");
     foreach (System.Text.RegularExpressions.Match m in refs)
