@@ -138,6 +138,18 @@ def _place(mesh: Mesh, m: np.ndarray) -> Mesh:
     return Mesh(v, f.copy())
 
 
+def gem_fit(gem: Mesh, gem_m, setting: Mesh, setting_m) -> float:
+    v = setting.vertices
+    top = v[v[:, 2] > v[:, 2].max() - 0.1 * np.ptp(v[:, 2])]
+    g = gem.vertices @ (np.linalg.inv(setting_m) @ gem_m)[:3, :3].T
+    gx, gy = np.abs(g[:, 0]).max(), np.abs(g[:, 1]).max()
+    near_x, near_y = top[np.abs(top[:, 1]) < 0.1 * gy], top[np.abs(top[:, 0]) < 0.1 * gx]
+    if not len(near_x) or not len(near_y):
+        return 1.0
+    k = min(np.abs(near_x[:, 0]).min() / gx, np.abs(near_y[:, 1]).min() / gy)
+    return float(k) if 1.0 < k < 2.0 else 1.0
+
+
 POOL = ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4))
 
 
@@ -145,7 +157,7 @@ def build(design_path, lib: Library):
     pkg = gcmdesign.load(design_path)["Package"]
     actor = pkg["JewelryActorInfo"]
     gems = {gid: payload for gid, payload in actor.get("GemPayloads", [])}
-    missing, jobs = [], []
+    missing, jobs, holders, by_guid = [], [], {}, {}
     mirror = np.diag([1.0, -1.0, 1.0, 1.0])
     for i, c in enumerate(actor["CompInfos"]):
         comp = short(c["DA_Comp"])
@@ -162,6 +174,7 @@ def build(design_path, lib: Library):
             gem = Mesh.merged(np.array(md["Vertices"]), np.array(md["Triangles"]).reshape(-1, 3))
             mineral = md.get("MineralRowName") or "Gem"
             jobs.append((f"{i + 1:02d} Gem ({mineral})", mineral, GEM_RGB.get(mineral, (120, 180, 230)), gem, rel @ scale))
+            holders[len(jobs) - 1] = (c.get("Support") or {}).get("SupporterGuid")
             continue
         mesh_name, extra = lib.resolve(comp, short(c.get("CompVariant") or ""))
         if not mesh_name or not (lib.cache / "meshes" / f"{mesh_name}.obj").exists():
@@ -169,10 +182,17 @@ def build(design_path, lib: Library):
             continue
         label = friendly(comp, mesh_name) + (" (mirrored)" if c.get("Mirrored") else "")
         jobs.append((f"{i + 1:02d} {label}", metal, METAL_RGB.get(metal, (180, 180, 180)), mesh_name, rel @ extra @ scale))
+        by_guid[c.get("CompGuid")] = jobs[-1]
 
     names = {j[3] for j in jobs if isinstance(j[3], str)}
     list(POOL.map(lib.mesh, names))
     lib.keep(names)
+    # the saved gem mesh is smaller than it shows in game, where it fills its setting
+    for n, guid in holders.items():
+        if guid in by_guid and "Setting" in by_guid[guid][0]:
+            j, sj = jobs[n], by_guid[guid]
+            k = gem_fit(j[3], j[4], lib.mesh(sj[3]), sj[4])
+            jobs[n] = j[:4] + (j[4] @ np.diag([k, k, k, 1.0]),)
     parts = list(POOL.map(lambda j: Part(j[0], j[1], j[2], _place(lib.mesh(j[3]) if isinstance(j[3], str) else j[3], j[4])), jobs))
     info = {"type": str(actor.get("JewelryType", "")).split("::")[-1], "missing": missing,
             "name": (pkg.get("Metadata") or {}).get("DisplayName") or Path(design_path).stem}

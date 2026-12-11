@@ -94,3 +94,11 @@ def test_obj_merge(tmp_path):
     f.write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 0 0\nv 1 1 0\nf 1 2 3\nf 4 5 3\n")
     m = build.load_obj(f)
     assert len(m.vertices) == 4 and len(m.faces) == 2
+
+
+def test_gem_grows_to_fill_setting():
+    t = trimesh.creation.annulus(r_min=2.0, r_max=2.5, height=1.0)
+    setting = build.Mesh(t.vertices, t.faces)
+    g = trimesh.creation.icosphere(subdivisions=3, radius=1.5)
+    gem = build.Mesh(g.vertices, g.faces)
+    assert abs(build.gem_fit(gem, np.eye(4), setting, np.eye(4)) - 2.0 / 1.5) < 0.02

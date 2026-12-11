@@ -4,7 +4,7 @@
 
 Turns jewelry you design in Abyssal Lapidary into a 3MF file you can 3D print or edit in Fusion, Blender or a slicer. Works with your own designs and with ones you subscribed to on the Workshop.
 
-Every part comes out as its own object (band, setting, gem, each ornament), sized to a real ring size.
+Every part comes out as its own object (band, setting, gem, each ornament), sized to a real ring size, or to a length you pick for necklaces, earrings and the rest.
 
 This repo has no game files in it. The tool reads the parts from your own copy of the game.
 
@@ -41,7 +41,7 @@ You don't need to run **Get parts from game** again for new designs. Only do tha
 ## Exporting a design
 
 1. Pick a design from the list. Your saved designs and Workshop subscriptions show up there.
-2. Pick your ring size (US or EU).
+2. Pick a size. Rings use US or EU ring sizes. Anything else uses the length of its longest side in mm. **Scale** grows or shrinks the whole piece on top of that.
 3. Untick any parts you don't want. Click a part to see which one it is.
 4. Click **Export 3MF**.
 
@@ -71,7 +71,6 @@ These are made for resin printers. A ring is too small and detailed for most FDM
 ## Things to know
 
 - Some ornament meshes aren't fully closed, so you may need to repair them before merging everything into one body.
-- Earrings, necklaces and crowns use the same scale as a US 7 ring. Change the scale box if you need them bigger or smaller.
 - Please don't sell prints of other people's Workshop designs.
 
 ## Building from source

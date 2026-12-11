@@ -12,7 +12,7 @@ from PySide6.Qt3DExtras import Qt3DExtras
 from PySide6.Qt3DRender import Qt3DRender
 from PySide6.QtCore import QEvent, QObject, Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QVector3D
-from PySide6.QtWidgets import (QApplication, QComboBox, QDoubleSpinBox, QFileDialog, QGridLayout, QGroupBox,
+from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QGridLayout, QGroupBox,
                                QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit,
                                QPushButton, QSplitter, QVBoxLayout, QWidget)
 
@@ -233,14 +233,16 @@ class Main(QWidget):
         self.size_box = QComboBox()
         self.size_box.currentTextChanged.connect(self.rescale)
         self.size_note = QLabel()
-        self.scale_box = QDoubleSpinBox()
-        self.scale_box.setDecimals(4)
-        self.scale_box.setRange(0.01, 100)
-        self.scale_box.setSuffix(" mm per game unit")
-        self.scale_box.valueChanged.connect(self.refresh_dims)
+        self.scale_box = QComboBox()
+        self.scale_box.setEditable(True)
+        self.scale_box.addItems([f"{p}%" for p in range(50, 201, 5)])
+        self.scale_box.setCurrentText("100%")
+        self.scale_box.setToolTip("Grow or shrink the whole piece. Scroll or type a value.")
+        self.scale_box.currentTextChanged.connect(self.rescale)
+        self.size_label = QLabel("Ring size")
         self.dims = QLabel()
         self.dims.setFont(QFont(self.font().family(), self.font().pointSize() + 1, QFont.Weight.Bold))
-        s.addWidget(QLabel("Ring size"), 0, 0)
+        s.addWidget(self.size_label, 0, 0)
         s.addWidget(self.system, 0, 1)
         s.addWidget(self.size_box, 0, 2)
         s.addWidget(self.size_note, 1, 0, 1, 3)
@@ -307,6 +309,7 @@ class Main(QWidget):
         split.setStretchFactor(1, 1)
         QVBoxLayout(self).addWidget(split)
 
+        self._size_mode, self._scale = True, 1.0
         self.fill_sizes()
         self.update_game_status()
         self.fill_designs()
@@ -468,31 +471,60 @@ class Main(QWidget):
             self.list.addItem(it)
         self.list.blockSignals(False)
         self.viewer.show(self.parts, files)
-        self.rescale()
+        self.fill_sizes()
         self.update_game_status()
 
-    def fill_sizes(self):
-        sizes = build.US_SIZES if self.system.currentIndex() == 0 else build.METRIC_SIZES
+    def is_ring(self):
+        return bool(self.parts) and build.ring_inner_diameter(self.parts) is not None
+
+    def longest_units(self):
+        return float(np.ptp(np.vstack([p.mesh.vertices for p in self.parts]), 0).max())
+
+    def fill_sizes(self, *_):
+        ring = self.is_ring() or not self.parts
+        self.size_label.setText("Ring size" if ring else "Longest side")
+        self.system.setVisible(ring)
         keep = self.size_box.currentText()
+        if ring:
+            items = [k.split(" ", 1)[1] for k in (build.US_SIZES if self.system.currentIndex() == 0 else build.METRIC_SIZES)]
+            default = "7" if self.system.currentIndex() == 0 else "54"
+        else:
+            items = [f"{n} mm" for n in range(5, 151)]
+            n = round(self.longest_units() * build.RING_SIZES_MM["US 7"] / build.DEFAULT_RING_UNITS)
+            default = f"{min(max(n, 5), 150)} mm"
         self.size_box.blockSignals(True)
         self.size_box.clear()
-        self.size_box.addItems([k.split(" ", 1)[1] for k in sizes])
-        default = "7" if self.system.currentIndex() == 0 else "54"
-        self.size_box.setCurrentText(keep if keep and keep in [k.split(" ", 1)[1] for k in sizes] else default)
+        self.size_box.addItems(items)
+        self.size_box.setCurrentText(keep if keep in items and self._size_mode == ring else default)
         self.size_box.blockSignals(False)
+        self._size_mode = ring
         self.rescale()
 
     def size_mm(self):
+        if not self._size_mode:
+            return float(self.size_box.currentText().split()[0])
         prefix = "US " if self.system.currentIndex() == 0 else "EU "
         return build.RING_SIZES_MM.get(prefix + self.size_box.currentText(), 17.32)
 
+    def percent(self):
+        try:
+            return min(max(float(self.scale_box.currentText().strip().rstrip("%")), 1), 1000) / 100
+        except ValueError:
+            return 1.0
+
+    def scale(self):
+        return self._scale
+
     def rescale(self, *_):
-        d = self.size_mm()
-        self.size_note.setText(f"{d:.2f} mm across inside, {d * math.pi:.1f} mm around")
-        ring = build.ring_inner_diameter(self.parts) if self.parts else None
-        self.scale_box.blockSignals(True)
-        self.scale_box.setValue(d / (ring or build.DEFAULT_RING_UNITS))
-        self.scale_box.blockSignals(False)
+        d, k = self.size_mm(), self.percent()
+        if self._size_mode:
+            ring = build.ring_inner_diameter(self.parts) if self.parts else None
+            base = d / (ring or build.DEFAULT_RING_UNITS)
+            self.size_note.setText(f"{d * k:.2f} mm across inside, {d * k * math.pi:.1f} mm around")
+        else:
+            base = d / self.longest_units()
+            self.size_note.setText(f"Longest side {d * k:.1f} mm")
+        self._scale = base * k
         self.refresh_dims()
 
     def refresh_dims(self, *_):
@@ -500,7 +532,7 @@ class Main(QWidget):
         if not chosen:
             self.dims.setText("")
             return
-        v = np.vstack([p.mesh.vertices for p in chosen]) * self.scale_box.value()
+        v = np.vstack([p.mesh.vertices for p in chosen]) * self.scale()
         x, y, z = np.ptp(v, 0)
         self.dims.setText(f"Piece size: {x:.1f} x {y:.1f} x {z:.1f} mm")
 
@@ -516,7 +548,7 @@ class Main(QWidget):
             self.list.item(i).setCheckState(Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
 
     def untick_thin(self):
-        s = self.scale_box.value()
+        s = self.scale()
         n = 0
         for i, p in enumerate(self.parts):
             if float(np.ptp(p.mesh.vertices, 0).min()) * s < THIN_MM:
@@ -533,7 +565,7 @@ class Main(QWidget):
         default = str(Path.home() / "Documents" / f"{name}_{size}.3mf")
         f, _ = QFileDialog.getSaveFileName(self, "Export 3MF", default, "3MF (*.3mf)")
         if f:
-            build.write_3mf(parts, f, self.scale_box.value())
+            build.write_3mf(parts, f, self.scale())
             self.log(f"Saved {len(parts)} parts to {f}")
 
 
