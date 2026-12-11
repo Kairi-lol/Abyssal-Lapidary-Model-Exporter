@@ -1,0 +1,177 @@
+"""Turn a .gcmdesign into placed meshes and write them as a 3MF."""
+import json
+import zipfile
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import trimesh
+
+from . import gcmdesign
+
+CACHE = Path(__file__).resolve().parent.parent / "cache"
+NO_GUID = "0" * 32
+
+METAL_RGB = {
+    "Gold": (212, 175, 55), "Silver": (200, 200, 205), "Copper": (184, 115, 51),
+    "Platinum": (229, 228, 226), "Iron": (120, 120, 125), "Bronze": (176, 141, 87),
+}
+GEM_RGB = {"Sapphire": (40, 80, 200), "Ruby": (200, 20, 50), "Emerald": (20, 160, 80), "Diamond": (230, 240, 255)}
+RING_SIZES_MM = {f"US {s}": round(11.63 + 0.8128 * s, 2) for s in [x / 2 for x in range(6, 27)]}
+
+
+@dataclass
+class Part:
+    name: str
+    material: str
+    rgb: tuple
+    mesh: trimesh.Trimesh
+
+
+def short(path: str) -> str:
+    return path.rsplit(".", 1)[-1] if path else ""
+
+
+def _ue_xform(t) -> np.ndarray:
+    """FTransform (dict from either the save or CUE4Parse json) -> 4x4 matrix, UE space."""
+    def vec(v, n, default):
+        if v is None:
+            return default
+        if isinstance(v, dict):
+            return [v.get(k, d) for k, d in zip("XYZW"[:n], default)]
+        return list(v)
+    x, y, z, w = vec(t.get("Rotation"), 4, [0, 0, 0, 1])
+    tr = vec(t.get("Translation"), 3, [0, 0, 0])
+    sc = vec(t.get("Scale3D"), 3, [1, 1, 1])
+    n = (x * x + y * y + z * z + w * w) ** 0.5 or 1
+    x, y, z, w = x / n, y / n, z / n, w / n
+    rot = np.array([
+        [1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
+        [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
+        [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)],
+    ])
+    m = np.eye(4)
+    m[:3, :3] = rot @ np.diag(sc)
+    m[:3, 3] = tr
+    return m
+
+
+class Library:
+    def __init__(self, cache=CACHE):
+        self.cache = Path(cache)
+        self.assets = json.loads((self.cache / "parts.json").read_text(encoding="utf-8"))
+        self._meshes = {}
+
+    def props(self, name):
+        return (self.assets.get(name) or {}).get("Properties") or {}
+
+    def mesh(self, name) -> trimesh.Trimesh:
+        if name not in self._meshes:
+            m = trimesh.load(self.cache / "meshes" / f"{name}.obj", process=False, force="mesh")
+            m.merge_vertices()
+            self._meshes[name] = m
+        return self._meshes[name]
+
+    def resolve(self, comp: str, variant: str):
+        """Data asset + chosen variant -> (static mesh name, extra transform)."""
+        p = self.props(comp)
+        vprops = self.props(variant) if variant else {}
+        if not vprops and not p.get("MeshOverride") and p.get("Variants"):
+            # shortcut: an unset variant is assumed to mean the first one listed; check in game if a setting looks wrong
+            vprops = self.props(p["Variants"][0]["ObjectName"].split("'")[1])
+        src = vprops if vprops.get("MeshOverride") else p
+        ref = src.get("MeshOverride")
+        if not ref:
+            return None, None
+        name = ref["ObjectName"].split("'")[1]
+        xf = src.get("MeshOverrideTransform") or p.get("MeshOverrideTransform") or {}
+        return name, _ue_xform(xf)
+
+
+def _place(mesh: trimesh.Trimesh, m: np.ndarray) -> trimesh.Trimesh:
+    out = mesh.copy()
+    out.apply_transform(m)  # trimesh already flips faces when m mirrors
+    # UE is left-handed: mirroring Y into right-handed space also turns UE's clockwise faces outward
+    out.vertices[:, 1] *= -1
+    return out
+
+
+def build(design_path, lib: Library):
+    """Returns (parts, info). Parts are in raw game units, right-handed, Z up."""
+    pkg = gcmdesign.load(design_path)["Package"]
+    actor = pkg["JewelryActorInfo"]
+    gems = {gid: payload for gid, payload in actor.get("GemPayloads", [])}
+    parts, missing = [], []
+    mirror = np.diag([1.0, -1.0, 1.0, 1.0])
+    for i, c in enumerate(actor["CompInfos"]):
+        comp = short(c["DA_Comp"])
+        rel = _ue_xform(c["RelTransform"])
+        if c.get("Mirrored"):
+            rel = rel @ mirror
+        metal = short(c.get("CompMaterial") or "").replace("JewelryMaterial_", "") or "Metal"
+        if c.get("FacetStoneGuid", NO_GUID) != NO_GUID:
+            payload = gems.get(c["FacetStoneGuid"])
+            if not payload:
+                missing.append(f"{comp} (gem data missing)")
+                continue
+            md = payload["MeshData"]
+            gem = trimesh.Trimesh(np.array(md["Vertices"]), np.array(md["Triangles"]).reshape(-1, 3))
+            gem.merge_vertices()
+            mineral = md.get("MineralRowName") or "Gem"
+            parts.append(Part(f"{i:02d}_Gem_{mineral}", mineral, GEM_RGB.get(mineral, (120, 180, 230)), _place(gem, rel)))
+            continue
+        mesh_name, extra = lib.resolve(comp, short(c.get("CompVariant") or ""))
+        if not mesh_name or not (lib.cache / "meshes" / f"{mesh_name}.obj").exists():
+            missing.append(comp)
+            continue
+        label = mesh_name.removeprefix("SM_")
+        parts.append(Part(f"{i:02d}_{label}", metal, METAL_RGB.get(metal, (180, 180, 180)), _place(lib.mesh(mesh_name), rel @ extra)))
+    info = {"type": str(actor.get("JewelryType", "")).split("::")[-1], "missing": missing}
+    return parts, info
+
+
+def ring_inner_diameter(parts) -> float | None:
+    """Inner diameter of the ring band in game units, measured around the band's axis."""
+    bands = [p for p in parts if "BaseRing" in p.name or "RingBase" in p.name]
+    if not bands:
+        return None
+    v = bands[0].mesh.vertices
+    c = v.mean(axis=0)
+    axis = np.argmin(np.ptp(v, axis=0))
+    other = [a for a in range(3) if a != axis]
+    r = np.hypot(v[:, other[0]] - c[other[0]], v[:, other[1]] - c[other[1]])
+    return 2 * float(r.min())
+
+
+def write_3mf(parts, path, scale_mm: float):
+    """One object per part, named, with its own color. Units in mm."""
+    mats = []
+    for p in parts:
+        if p.material not in [m[0] for m in mats]:
+            mats.append((p.material, p.rgb))
+    mat_idx = {m[0]: i for i, m in enumerate(mats)}
+    out = ['<?xml version="1.0" encoding="UTF-8"?>',
+           '<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">',
+           "<resources>", '<basematerials id="1">']
+    for name, (r, g, b) in mats:
+        out.append(f'<base name="{name}" displaycolor="#{r:02X}{g:02X}{b:02X}" />')
+    out.append("</basematerials>")
+    for n, p in enumerate(parts, start=2):
+        v = p.mesh.vertices * scale_mm
+        out.append(f'<object id="{n}" type="model" name="{p.name}" pid="1" pindex="{mat_idx[p.material]}"><mesh><vertices>')
+        out.extend(f'<vertex x="{x:.5f}" y="{y:.5f}" z="{z:.5f}" />' for x, y, z in v)
+        out.append("</vertices><triangles>")
+        out.extend(f'<triangle v1="{a}" v2="{b}" v3="{c}" />' for a, b, c in p.mesh.faces)
+        out.append("</triangles></mesh></object>")
+    out.append("</resources><build>")
+    out.extend(f'<item objectid="{n}" />' for n in range(2, len(parts) + 2))
+    out.append("</build></model>")
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml",
+                   '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                   '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml" />'
+                   '<Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml" /></Types>')
+        z.writestr("_rels/.rels",
+                   '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                   '<Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" /></Relationships>')
+        z.writestr("3D/3dmodel.model", "\n".join(out))

@@ -1,0 +1,6 @@
+cache/
+extractor/bin/
+extractor/obj/
+__pycache__/
+.pytest_cache/
+*.3mf
