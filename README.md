@@ -59,9 +59,17 @@ as `dwmapi.dll` and a `ue4ss` folder. Removing it deletes both. If you already h
 
 If anything goes wrong, Steam > right click Abyssal Lapidary > Properties > Installed Files > **Verify integrity of game files** puts the game back to stock.
 
+## Printing
+
+These are made for resin printers. A ring is too small and detailed for most FDM printers.
+
+- Resin holds detail down to about 0.3 mm. Thinner bits break off or don't print, so use **Untick thinner than 0.3 mm** first.
+- Print it solid. Rings this size don't need hollowing.
+- Tilt it 30 to 45 degrees and put supports on the inside of the band so the outside stays clean.
+- For a metal ring, print in castable resin and have it cast (lost wax).
+
 ## Things to know
 
-- Some tiny details are thinner than a printer can make. The **Untick thinner than 0.3 mm** button finds them.
 - Some ornament meshes aren't fully closed, so you may need to repair them before merging everything into one body.
 - Earrings, necklaces and crowns use the same scale as a US 7 ring. Change the scale box if you need them bigger or smaller.
 - Please don't sell prints of other people's Workshop designs.
