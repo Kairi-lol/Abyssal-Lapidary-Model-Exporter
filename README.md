@@ -63,3 +63,7 @@ Run without building: `python -m lapidary`
 - [trimesh](https://github.com/mikedh/trimesh) and Qt for the rest
 
 Not made by or affiliated with Light Worm or XD. Abyssal Lapidary belongs to them.
+
+## License
+
+GPLv3. If you share a changed version, share its source too.
